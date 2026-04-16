@@ -733,6 +733,9 @@ pub struct Config {
     #[cfg(all(target_os = "android", target_arch = "aarch64"))]
     pub ffa: bool,
     pub force_disable_readonly_mem: bool,
+    /// Run mTHP preparation on Gunyah LEND regions and hand them to the
+    /// hypervisor in chunks (see hypervisor/src/gunyah/mthp.rs).
+    pub prepare_lend_mthp: bool,
 }
 
 impl Default for Config {
@@ -744,6 +747,7 @@ impl Default for Config {
             #[cfg(all(target_os = "android", target_arch = "aarch64"))]
             ffa: false,
             force_disable_readonly_mem: false,
+            prepare_lend_mthp: false,
         }
     }
 }

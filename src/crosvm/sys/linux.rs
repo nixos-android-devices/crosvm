@@ -1601,6 +1601,7 @@ fn setup_vm_components(cfg: &Config) -> Result<VmComponents> {
             #[cfg(all(target_os = "android", target_arch = "aarch64"))]
             ffa: cfg.ffa.map(|g| g.auto).unwrap_or(false),
             force_disable_readonly_mem: cfg.force_disable_readonly_mem,
+            prepare_lend_mthp: cfg.prepare_lend_mthp,
         },
         vm_image,
         android_fstab: cfg

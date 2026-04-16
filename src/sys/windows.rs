@@ -2175,6 +2175,7 @@ fn setup_vm_components(cfg: &Config) -> Result<VmComponents> {
         hv_cfg: hypervisor::Config {
             protection_type: cfg.protection_type,
             force_disable_readonly_mem: cfg.force_disable_readonly_mem,
+            prepare_lend_mthp: cfg.prepare_lend_mthp,
         },
         vm_image,
         android_fstab: cfg
