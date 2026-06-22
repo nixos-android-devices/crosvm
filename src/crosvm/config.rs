@@ -54,6 +54,7 @@ use devices::PflashParameters;
 use devices::StubPciParameters;
 #[cfg(target_arch = "x86_64")]
 use hypervisor::CpuHybridType;
+use hypervisor::LendMthpMode;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use hypervisor::NestedMode;
 use hypervisor::ProtectionType;
@@ -903,7 +904,7 @@ pub struct Config {
     pub pci_hotplug_slots: Option<u8>,
     pub per_vm_core_scheduling: bool,
     pub pflash_parameters: Option<PflashParameters>,
-    pub prepare_lend_mthp: bool,
+    pub prepare_lend_mthp: Option<LendMthpMode>,
     #[cfg(feature = "process-invariants")]
     pub process_invariants_data_handle: Option<u64>,
     #[cfg(feature = "process-invariants")]
@@ -1072,7 +1073,7 @@ impl Default for Config {
             ffa: None,
             file_backed_mappings_mmio: Vec::new(),
             file_backed_mappings_ram: Vec::new(),
-            prepare_lend_mthp: false,
+            prepare_lend_mthp: None,
             force_calibrated_tsc_leaf: false,
             force_disable_readonly_mem: false,
             force_s2idle: false,
