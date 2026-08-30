@@ -207,6 +207,17 @@ pub fn create_memory_node(fdt: &mut Fdt, guest_mem: &GuestMemory) -> Result<()> 
             // told it exists until the shim has accepted the parcel and pointed `/memory` there
             // itself. The handoff page is not guest RAM either -- it is the one place the host
             // can still write once the boot region is lent.
+            // A growable pool is declared to the guest whole but backed only up to its floor, so
+            // it must not appear as /memory: a guest that took the window for RAM would allocate
+            // in the part nothing has granted yet, where a read returns zeros and a write kills
+            // the VM. The floor is described by the pool's own reserved-memory node instead.
+            // Non-growable pools stay in /memory exactly as before.
+            #[cfg(target_arch = "aarch64")]
+            MemoryRegionPurpose::GpuPool
+            | MemoryRegionPurpose::GpuPoolGuest
+            | MemoryRegionPurpose::Drm2KgslPool
+            | MemoryRegionPurpose::VenusPool
+            | MemoryRegionPurpose::DynamicTestPool => region.options.step_size == 0,
             #[cfg(target_arch = "aarch64")]
             MemoryRegionPurpose::SharedGuestRam => false,
             #[cfg(target_arch = "aarch64")]

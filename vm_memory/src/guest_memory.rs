@@ -135,6 +135,31 @@ pub enum MemoryRegionPurpose {
     /// BIOS/firmware ROM
     Bios,
 
+    /// DroidVM: drm2kgsl native-context arena. A third SHARE-blessed pool, treated exactly like
+    /// GpuPool for access/bless/hugepage, that virglrenderer's drm2kgsl backend sub-allocates every
+    /// GPU BO from. Distinct from GpuPool so a build carrying both renderers cannot hand the
+    /// drm2kgsl arena to gfxstream's HostVisiblePool (which is handed any GpuPool region).
+    #[cfg(target_arch = "aarch64")]
+    Drm2KgslPool,
+
+    /// DroidVM: a growable test pool. Declared to the guest at its full size but SHARE'd only up
+    /// to `pre_alloc_size` at boot; the rest is granted at runtime over virtio-gunyah-accept's
+    /// pool queue.
+    #[cfg(target_arch = "aarch64")]
+    DynamicTestPool,
+
+    /// DroidVM: GPU pre-alloc pool (host-visible renderer pool). Appended after guest RAM,
+    /// SHARE'd (not lent) at boot on protected Gunyah so the host renderer and the guest reach
+    /// the same pages, hugepage-prepared, and announced as a no-map reserved-memory node.
+    #[cfg(target_arch = "aarch64")]
+    GpuPool,
+
+    /// DroidVM: guest-alloc GPU pool. A second SHARE-blessed region (treated like GpuPool for
+    /// access/bless/hugepage) that the guest virtio-gpu driver owns and sub-allocates blobs from;
+    /// it gets its own `gpu_guest` DT node and is not handed to the host renderer's pool.
+    #[cfg(target_arch = "aarch64")]
+    GpuPoolGuest,
+
     /// General purpose guest memory
     #[default]
     GuestMemoryRegion,
@@ -172,6 +197,12 @@ pub enum MemoryRegionPurpose {
 
     #[cfg(target_arch = "aarch64")]
     StaticSwiotlbRegion,
+
+    /// DroidVM: venus (vkr) host-alloc transport pool; blob shmems are sub-allocated from it and
+    /// mapped pool-relative by the guest, with no runtime SHARE. Blessed and access-checked like
+    /// GpuPool; its own `venus_host` DT node.
+    #[cfg(target_arch = "aarch64")]
+    VenusPool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, FromKeyValues, PartialEq, Eq, PartialOrd, Ord)]
@@ -211,6 +242,23 @@ pub struct MemoryRegionOptions {
     /// Gunyah protected VMs where mixing lend/share operations on the same
     /// memfd causes conflicts.
     pub isolate_backing: bool,
+
+    /// How much of this region is SHARE'd to a protected guest at boot. `None` means all of it,
+    /// which is what every region that is not a growable pool wants.
+    ///
+    /// A growable pool is declared to the guest at its FULL size but backed only in part, with
+    /// the remainder filled in at runtime as the guest asks for it: the region is created whole
+    /// (a sparse memfd, host VA rather than host RAM) so `size` still feeds ram_top and the RM's
+    /// size-max, and only the prefix is SHARE'd before boot.
+    pub pre_alloc_size: Option<u64>,
+
+    /// Granularity of a runtime grant into the unbacked remainder, in bytes. `0` means the pool
+    /// does not grow: everything is shared before boot, which is what the production pools do.
+    pub step_size: u64,
+
+    /// Cap on this pool's simultaneously live grants. Zero means "as many as the window holds".
+    /// The real limit is MAX_MEMPARCEL_PER_VM, shared with Android's own parcels.
+    pub max_grants: u32,
 }
 
 impl MemoryRegionOptions {
@@ -236,6 +284,26 @@ impl MemoryRegionOptions {
     pub fn isolate_backing(mut self) -> Self {
         self.isolate_backing = true;
         self
+    }
+
+    /// Declare this region as a growable pool: `pre_alloc` bytes shared at boot, the remainder
+    /// left for runtime grants of `step` bytes each. `step == 0` means the pool never grows and
+    /// `pre_alloc` must be the whole region.
+    pub fn growable_pool(mut self, pre_alloc: u64, step: u64) -> Self {
+        self.pre_alloc_size = Some(pre_alloc);
+        self.step_size = step;
+        self
+    }
+
+    /// Cap on simultaneously live grants for this pool. See `max_grants`.
+    pub fn max_grants(mut self, n: u32) -> Self {
+        self.max_grants = n;
+        self
+    }
+
+    /// Bytes SHARE'd at boot. Regions that never set `pre_alloc_size` get all of `size`.
+    pub fn boot_share_len(&self, size: u64) -> u64 {
+        self.pre_alloc_size.map_or(size, |p| p.min(size))
     }
 }
 
@@ -544,6 +612,18 @@ impl GuestMemory {
             // the host keeps its access, and needs it: the window IS the guest's RAM, and every
             // virtqueue the guest publishes lives in it. Gating them here is what a protected VM
             // needs and what this one exists to avoid.
+            // Pools are SHARE'd, not lent, so the host keeps its access to all of them: the
+            // renderer reads and writes the memory the guest allocates from.
+            #[cfg(target_arch = "aarch64")]
+            MemoryRegionPurpose::GpuPool => Ok(()),
+            #[cfg(target_arch = "aarch64")]
+            MemoryRegionPurpose::GpuPoolGuest => Ok(()),
+            #[cfg(target_arch = "aarch64")]
+            MemoryRegionPurpose::Drm2KgslPool => Ok(()),
+            #[cfg(target_arch = "aarch64")]
+            MemoryRegionPurpose::VenusPool => Ok(()),
+            #[cfg(target_arch = "aarch64")]
+            MemoryRegionPurpose::DynamicTestPool => Ok(()),
             #[cfg(target_arch = "aarch64")]
             MemoryRegionPurpose::SharedGuestRam => Ok(()),
             #[cfg(target_arch = "aarch64")]

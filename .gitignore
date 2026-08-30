@@ -10,4 +10,6 @@ lcov.info
 !.vscode/settings.json
 
 # Built by 2-0_build_shim.sh and embedded with include_bytes!; not a source file.
-hypervisor/src/gunyah/shim.bin
+# The boot shim image is a build product of droidvm-shim/ (cargo build --release with the
+# aarch64-unknown-none-softfloat target, then objcopy to a flat binary). It is committed
+# because building it needs a bare-metal Rust target the Nix build does not carry.

@@ -68,6 +68,7 @@ use hypervisor::CpuConfigAArch64;
 use hypervisor::DeviceKind;
 use hypervisor::Hypervisor;
 use hypervisor::HypervisorCap;
+use hypervisor::HypervisorKind;
 use hypervisor::MemCacheType;
 use hypervisor::NestedMode;
 use hypervisor::ProtectionType;
@@ -538,6 +539,17 @@ fn get_block_size() -> u64 {
     let block_size = page_size * ptes_per_page;
 
     block_size as u64
+}
+
+/// Exclusive top of the Gunyah 64-bit PCI MMIO window, a deterministic function of the end of
+/// guest RAM (`plat_mmio_base`). `get_system_allocator_config` sizes the window with it, and
+/// hypervisor/src/gunyah/aarch64.rs derives the VM's IPA `size-max` from the same formula.
+///
+/// The host-visible virtio-gpu BAR is 4 GiB and must sit inside the VM's IPA layout, above RAM.
+fn gunyah_high_mmio_window_top(plat_mmio_base: u64) -> u64 {
+    let base = plat_mmio_base + AARCH64_PLATFORM_MMIO_SIZE;
+    const BAR_TARGET: u64 = 4u64 << 30; // 4 GiB host-visible BAR headroom
+    base.next_multiple_of(BAR_TARGET) + BAR_TARGET + (1u64 << 29)
 }
 
 /// The boot shim, built before crosvm and compiled in.
@@ -1070,13 +1082,46 @@ impl arch::LinuxArch for AArch64 {
         // The platform MMIO region is immediately past the end of RAM.
         let plat_mmio_base = vm.get_memory().end_addr().offset();
         let plat_mmio_size = AARCH64_PLATFORM_MMIO_SIZE;
-        // The high MMIO region is the rest of the address space after the platform MMIO region.
-        let high_mmio_base = plat_mmio_base + plat_mmio_size;
-        let high_mmio_size = guest_phys_end
-            .checked_sub(high_mmio_base)
-            .unwrap_or_else(|| {
-                panic!("guest_phys_end {guest_phys_end:#x} < high_mmio_base {high_mmio_base:#x}",);
-            });
+
+        let (high_mmio_base, high_mmio_size) = if matches!(
+            vm.hypervisor_kind(),
+            HypervisorKind::Gunyah
+        ) {
+            // Gunyah only establishes guest stage-2 mappings for IPAs within the VM's IPA
+            // layout [base-address, base-address + size-max) declared in gunyah-vm-config
+            // (see GunyahVm::create_fdt). base-address is PHYS_MEM_START (it also locates the
+            // guest kernel), so the host-visible virtio-gpu BAR must sit ABOVE RAM and below
+            // the layout top — not in the normal >4GiB high-MMIO window (outside the layout)
+            // nor below PHYS_MEM_START. A BAR outside the layout is accepted by the SHARE
+            // ioctl but never gets a working stage-2 entry, so the guest SIGBUSes on access.
+            //
+            // Place the 64-bit PCI MMIO window immediately above the platform MMIO region
+            // (i.e. just above guest RAM). Size the window for a 4 GiB host-visible BAR:
+            // PCI requires size-aligned BAR placement, so the window must reach the next
+            // 4 GiB boundary above its base plus the BAR itself, plus slack for the other
+            // 64-bit BARs. gunyah size-max headroom is raised to match (see
+            // hypervisor/src/gunyah/aarch64.rs create_fdt).
+            let base = plat_mmio_base + plat_mmio_size;
+            let window_top = gunyah_high_mmio_window_top(plat_mmio_base);
+            base::warn!(
+                "GUNYAH-HIGHMMIO: base={:#x} top={:#x} size={:#x} (plat_mmio_base={:#x})",
+                base, window_top, window_top - base, plat_mmio_base
+            );
+            (base, window_top - base)
+        } else {
+            // Place the 64-bit PCI MMIO window above 4GiB so firmware does not see a
+            // single aperture that straddles the 32-bit boundary.
+            let high_mmio_base = (plat_mmio_base + plat_mmio_size).max(1u64 << 32);
+            let high_mmio_size = guest_phys_end
+                .checked_sub(high_mmio_base)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "guest_phys_end {:#x} < high_mmio_base {:#x}",
+                        guest_phys_end, high_mmio_base,
+                    );
+                });
+            (high_mmio_base, high_mmio_size)
+        };
         SystemAllocatorConfig {
             io: None,
             low_mmio: arch_memory_layout.pci_mem,

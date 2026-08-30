@@ -11,6 +11,7 @@ mod descriptor_chain;
 mod descriptor_utils;
 pub mod device_constants;
 pub mod input;
+mod gunyah_accept;
 mod interrupt;
 mod iommu;
 #[cfg(feature = "pvclock")]
@@ -71,6 +72,7 @@ pub use self::queue::split_descriptor_chain::SplitDescriptorChain;
 pub use self::queue::PeekedDescriptorChain;
 pub use self::queue::Queue;
 pub use self::queue::QueueConfig;
+pub use self::gunyah_accept::GunyahAccept;
 pub use self::vhost_user_frontend::VhostUserFrontend;
 #[cfg(any(feature = "video-decoder", feature = "video-encoder"))]
 pub use self::video::VideoDevice;
@@ -147,6 +149,7 @@ pub enum DeviceType {
     Pvclock,
     Media,
     Rtc,
+    GunyahAccept,
     VendorDevice(u32),
 }
 
@@ -179,6 +182,7 @@ impl DeviceType {
             DeviceType::Pvclock => virtio_ids::VIRTIO_ID_PVCLOCK,
             DeviceType::Media => virtio_ids::VIRTIO_ID_MEDIA,
             DeviceType::Rtc => virtio_ids::VIRTIO_ID_CLOCK,
+            DeviceType::GunyahAccept => virtio_ids::VIRTIO_ID_GUNYAH_ACCEPT,
             DeviceType::VendorDevice(id) => *id,
         }
     }
@@ -212,6 +216,7 @@ impl DeviceType {
             DeviceType::Pvclock => 1,       // request queue
             DeviceType::Media => 2,         // commandq, eventq
             DeviceType::Rtc => 1,           // request queue
+            DeviceType::GunyahAccept => 3, // requestq, completionq, poolq
             DeviceType::VendorDevice(_) => unimplemented!("vhost-user frontend is not supported"),
         }
     }
@@ -250,6 +255,7 @@ impl std::fmt::Display for DeviceType {
             DeviceType::Scmi => write!(f, "scmi"),
             DeviceType::Media => write!(f, "media"),
             DeviceType::Rtc => write!(f, "rtc"),
+            DeviceType::GunyahAccept => write!(f, "gunyah-accept"),
             DeviceType::VendorDevice(id) => write!(f, "vendor-device-{}", id),
         }
     }

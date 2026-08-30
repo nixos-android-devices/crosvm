@@ -21,6 +21,9 @@ pub enum AnyControlTube {
     FsQuota(Tube),
     // Sends `GpuControlCommand`.
     Gpu(Tube),
+    /// Host side of the virtio-gunyah-accept transport (VmAccept::Sync); held by the vm_memory
+    /// handler, which forges one accept/release round trip per runtime attach.
+    GunyahAccept(Tube),
     /// Receives `IrqHandlerRequest`.
     IrqTube(Tube),
     // Sends `PvClockCommand`.

@@ -863,6 +863,26 @@ fn create_virtio_devices(
         ));
     }
 
+    // virtio-gunyah-accept: transport for VmAccept::Sync runtime attaches. Only meaningful when
+    // the guest must accept memparcels itself (protected VMs); harmless if the guest lacks the
+    // driver -- Sync attaches then just time out. Pushed LAST so existing devices keep their PCI
+    // slots (guest /dev/vdX names, BAR layout). GUNYAH_ACCEPT_DEVICE_OFF=1 skips it (debug).
+    if cfg.protection_type.isolates_memory()
+        && std::env::var_os("GUNYAH_ACCEPT_DEVICE_OFF").is_none()
+    {
+        let (accept_host_tube, accept_device_tube) =
+            Tube::pair().context("failed to create tube")?;
+        add_control_tube(AnyControlTube::GunyahAccept(accept_host_tube));
+        devs.push((
+            "gunyah_accept",
+            create_gunyah_accept_device(
+                cfg.protection_type,
+                cfg.jail_config.as_ref(),
+                accept_device_tube,
+            )?,
+        ));
+    }
+
     // Sort the devices to match a legacy ordering (the order affects PCI addresses etc). This
     // allows us to move devices to the VirtioDeviceModule style without side effects.
     //
@@ -896,6 +916,7 @@ fn create_virtio_devices(
         "9p",
         "sound",
         "vhost_user",
+        "gunyah_accept",
     ];
     devs.sort_by_key(|(name, _)| device_order.iter().position(|s| s == name).unwrap_or(9999));
 
@@ -2040,6 +2061,10 @@ fn run_gunyah(
     use devices::GunyahIrqChip;
     use hypervisor::gunyah::Gunyah;
     use hypervisor::gunyah::GunyahVm;
+
+    // The Gunyah RingBlob-pin workaround (GFXSTREAM_GUNYAH_PIN_RINGBLOB) is now driven by the
+    // `--gpu gunyah-pvm=true` sub-option, plumbed in create_gpu_device(), so it can be turned
+    // off on non-Gunyah SoCs.
 
     let device_path = device_path.unwrap_or(Path::new(GUNYAH_PATH));
     let gunyah = Gunyah::new_with_path(device_path)
@@ -3306,6 +3331,7 @@ fn process_vm_request(
         AnyControlTube::Fs(t) => add_tubes.push(TaggedControlTube::Fs(t)),
         AnyControlTube::FsQuota(_) => panic!("fs quota tube hotplug not supported"),
         AnyControlTube::Gpu(_) => panic!("gpu tube hotplug not supported"),
+        AnyControlTube::GunyahAccept(_) => panic!("gunyah-accept tube hotplug not supported"),
         AnyControlTube::IrqTube(t) => add_irq_control_tubes.push(t),
         AnyControlTube::PvClock(_) => panic!("pv-clock tube hotplug not supported"),
         AnyControlTube::Snd(_) => panic!("snd tube hotplug not supported"),
@@ -3609,6 +3635,7 @@ fn handle_device_control_request(
         AnyControlTube::Fs(t) => add_tubes.push(TaggedControlTube::Fs(t)),
         AnyControlTube::FsQuota(_) => panic!("fs quota tube hotplug not supported"),
         AnyControlTube::Gpu(_) => panic!("gpu tube hotplug not supported"),
+        AnyControlTube::GunyahAccept(_) => panic!("gunyah-accept tube hotplug not supported"),
         AnyControlTube::IrqTube(t) => add_irq_control_tubes.push(t),
         AnyControlTube::PvClock(_) => panic!("pv-clock tube hotplug not supported"),
         AnyControlTube::Snd(_) => panic!("snd tube hotplug not supported"),
@@ -3886,6 +3913,7 @@ fn run_control(
     let mut disk_host_tubes = Vec::new();
     #[cfg(feature = "gpu")]
     let mut gpu_control_tube = None;
+    let mut gunyah_accept_host_tube = None;
     #[cfg(feature = "pvclock")]
     let mut pvclock_host_tube = None;
     #[cfg(feature = "audio")]
@@ -3918,6 +3946,10 @@ fn run_control(
             }
             #[cfg(not(feature = "gpu"))]
             AnyControlTube::Gpu(_) => unreachable!(),
+            AnyControlTube::GunyahAccept(t) => {
+                assert!(gunyah_accept_host_tube.is_none());
+                gunyah_accept_host_tube = Some(t)
+            }
             AnyControlTube::IrqTube(t) => irq_control_tubes.push(t),
             #[cfg(feature = "pvclock")]
             AnyControlTube::PvClock(t) => {
@@ -4378,6 +4410,7 @@ fn run_control(
                     gralloc,
                     iommu_client,
                     vm_memory_handler_control_for_thread,
+                    gunyah_accept_host_tube,
                 )
             }
         })
@@ -5115,6 +5148,7 @@ fn vm_memory_handler_thread(
     #[cfg(feature = "gpu")] mut gralloc: RutabagaGralloc,
     mut iommu_client: Option<VmMemoryRequestIommuClient>,
     handler_control: Tube,
+    gunyah_accept_tube: Option<Tube>,
 ) -> anyhow::Result<()> {
     #[derive(EventToken)]
     enum Token {
@@ -5195,6 +5229,7 @@ fn vm_memory_handler_thread(
                                     },
                                     &mut region_state,
                                     *remote_peer,
+                                    gunyah_accept_tube.as_ref(),
                                 );
                                 if let Err(e) = tube.send(&response) {
                                     error!("failed to send VmMemoryControlResponse: {}", e);

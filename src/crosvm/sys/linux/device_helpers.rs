@@ -928,6 +928,20 @@ impl VirtioDeviceBuilder for &SerialParameters {
     }
 }
 
+/// virtio-gunyah-accept: transport for VmAccept::Sync runtime attaches on protected Gunyah.
+pub fn create_gunyah_accept_device(
+    protection_type: ProtectionType,
+    jail_config: Option<&JailConfig>,
+    tube: Tube,
+) -> DeviceResult {
+    let dev = virtio::GunyahAccept::new(tube, virtio::base_features(protection_type));
+
+    Ok(VirtioDeviceStub {
+        dev: Box::new(dev),
+        jail: simple_jail(jail_config, "gunyah_accept_device")?,
+    })
+}
+
 #[cfg(feature = "audio")]
 pub fn create_sound_device(
     path: &Path,

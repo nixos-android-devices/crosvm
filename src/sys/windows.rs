@@ -1230,6 +1230,7 @@ fn vm_memory_handler_thread(
                                     None,
                                     &mut region_state,
                                     *remote_peer,
+                                    None,
                                 );
                                 if let Err(e) = tube.send(&response) {
                                     error!("failed to send VmMemoryControlResponse: {}", e);

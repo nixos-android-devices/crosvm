@@ -22,17 +22,17 @@ pub const GH_VM_MAX_EXIT_REASON_SIZE: u32 = 8;
 pub const GH_VCPU_EXIT_UNKNOWN: u32 = 0;
 pub const GH_VCPU_EXIT_MMIO: u32 = 1;
 pub const GH_VCPU_EXIT_STATUS: u32 = 2;
+pub const GH_VCPU_EXIT_PAGE_FAULT: u32 = 3;
 pub const GH_ANDROID_IOCTL_TYPE: u8 = 65u8;
-pub const GH_CAP_VCPU_TIMER_WAKEUP: u64 = 0;
 pub const GH_VM_BOOT_CONTEXT_REG_SHIFT: u32 = 8;
-pub type i8 = ::std::os::raw::c_schar;
-pub type u8 = ::std::os::raw::c_uchar;
-pub type i16 = ::std::os::raw::c_short;
-pub type u16 = ::std::os::raw::c_ushort;
-pub type i32 = ::std::os::raw::c_int;
-pub type u32 = ::std::os::raw::c_uint;
-pub type i64 = ::std::os::raw::c_longlong;
-pub type u64 = ::std::os::raw::c_ulonglong;
+pub type i8 = :: std :: os :: raw :: c_schar;
+pub type u8 = :: std :: os :: raw :: c_uchar;
+pub type i16 = :: std :: os :: raw :: c_short;
+pub type u16 = :: std :: os :: raw :: c_ushort;
+pub type i32 = :: std :: os :: raw :: c_int;
+pub type u32 = :: std :: os :: raw :: c_uint;
+pub type i64 = :: std :: os :: raw :: c_longlong;
+pub type u64 = :: std :: os :: raw :: c_ulonglong;
 pub type __s128 = i128;
 pub type __u128 = u128;
 pub type __le16 = u16;
@@ -43,24 +43,24 @@ pub type __le64 = u64;
 pub type __be64 = u64;
 pub type __sum16 = u16;
 pub type __wsum = u32;
-pub type __poll_t = ::std::os::raw::c_uint;
-pub const gunyah_auth_type_GUNYAH_ANDROID_PVM_TYPE: gunyah_auth_type = 0;
-pub const gunyah_auth_type_GUNYAH_QCOM_TRUSTED_VM_TYPE: gunyah_auth_type = 1;
-pub type gunyah_auth_type = ::std::os::raw::c_uint;
-#[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+pub type __poll_t = :: std :: os :: raw :: c_uint;
+pub const gunyah_auth_type_GUNYAH_ANDROID_PVM_TYPE : gunyah_auth_type = 0;
+pub const gunyah_auth_type_GUNYAH_QCOM_TRUSTED_VM_TYPE : gunyah_auth_type = 1;
+pub type gunyah_auth_type = :: std :: os :: raw :: c_uint;
+#[repr (C)]
+#[derive (Debug , Default , Copy , Clone)]
 pub struct gunyah_qtvm_auth_arg {
-    pub vm_id: u16,
-    pub pas_id: u32,
-    pub guest_phys_addr: u64,
-    pub size: u64,
+    pub vm_id : u16,
+    pub pas_id : u32,
+    pub guest_phys_addr : u64,
+    pub size : u64,
 }
-#[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[repr (C)]
+#[derive (Debug , Default , Copy , Clone)]
 pub struct gunyah_auth_desc {
-    pub type_: u32,
-    pub arg_size: u32,
-    pub arg: u64,
+    pub type_ : u32,
+    pub arg_size : u32,
+    pub arg : u64,
 }
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone)]
@@ -70,6 +70,57 @@ pub struct gh_userspace_memory_region {
     pub guest_phys_addr: u64,
     pub memory_size: u64,
     pub userspace_addr: u64,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct gh_vm_share_blob {
+    pub label: u32,
+    pub flags: u32,
+    pub guest_phys_addr: u64,
+    pub memory_size: u64,
+    pub userspace_addr: u64,
+    pub mem_handle: u32,
+    pub padding: u32,
+}
+/// ABI for the standalone `gunyah_share_mod` kernel module (`/dev/gunyah_share`).
+///
+/// The in-tree `GH_VM_ANDROID_SHARE_BLOB` ioctl lives on the gunyah VM fd, but the
+/// out-of-tree module cannot inject a case into `gh_vm_ioctl()`, so it exposes its own
+/// `/dev/gunyah_share` char device and takes the VM fd as the `vm_fd` field instead.
+/// Layout must match `struct ghsm_share_blob` in `uapi_gunyah_share.h` byte-for-byte.
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ghsm_share_blob {
+    pub vm_fd: i32,
+    pub label: u32,
+    pub flags: u32,
+    pub mem_handle: u32,
+    pub guest_phys_addr: u64,
+    pub memory_size: u64,
+    pub userspace_addr: u64,
+}
+/// Share a DMA-BUF without trying to GUP its userspace mmap.
+/// Layout must match `struct ghsm_share_dmabuf` in `uapi_gunyah_share.h` byte-for-byte.
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ghsm_share_dmabuf {
+    pub vm_fd: i32,
+    pub dmabuf_fd: i32,
+    pub label: u32,
+    pub flags: u32,
+    pub mem_handle: u32,
+    pub reserved: u32,
+    pub guest_phys_addr: u64,
+    pub memory_size: u64,
+    pub dmabuf_offset: u64,
+}
+/// Reclaim a blob previously shared via `GHSM_SHARE_BLOB`, by its label.
+/// Layout must match `struct ghsm_unshare_blob` in `uapi_gunyah_share.h` byte-for-byte.
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ghsm_unshare_blob {
+    pub vm_fd: i32,
+    pub label: u32,
 }
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone)]
@@ -145,6 +196,7 @@ pub struct gh_vcpu_run {
 pub union gh_vcpu_run__bindgen_ty_1 {
     pub mmio: gh_vcpu_run__bindgen_ty_1__bindgen_ty_1,
     pub status: gh_vcpu_run__bindgen_ty_1__bindgen_ty_2,
+    pub page_fault: gh_vcpu_run__bindgen_ty_1__bindgen_ty_3,
 }
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone)]
@@ -159,6 +211,13 @@ pub struct gh_vcpu_run__bindgen_ty_1__bindgen_ty_1 {
 pub struct gh_vcpu_run__bindgen_ty_1__bindgen_ty_2 {
     pub status: gh_vm_status,
     pub exit_info: gh_vm_exit_info,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct gh_vcpu_run__bindgen_ty_1__bindgen_ty_3 {
+    pub phys_addr: u64,
+    pub attempt: i32,
+    pub resume_action: u8,
 }
 impl Default for gh_vcpu_run__bindgen_ty_1__bindgen_ty_2 {
     fn default() -> Self {
@@ -199,22 +258,22 @@ pub struct gunyah_address_range {
     pub guest_phys_addr: u64,
     pub size: u64,
 }
-pub const GUNYAH_MEM_ALLOW_READ: gunyah_map_flags = 1;
-pub const GUNYAH_MEM_ALLOW_WRITE: gunyah_map_flags = 2;
-pub const GUNYAH_MEM_ALLOW_EXEC: gunyah_map_flags = 4;
-pub const GUNYAH_MEM_ALLOW_RWX: gunyah_map_flags = 7;
-pub const GUNYAH_MEM_DEFAULT_ACCESS: gunyah_map_flags = 0;
-pub const GUNYAH_MEM_FORCE_LEND: gunyah_map_flags = 16;
-pub const GUNYAH_MEM_FORCE_SHARE: gunyah_map_flags = 32;
-pub const GUNYAH_MEM_UNMAP: gunyah_map_flags = 256;
-pub type gunyah_map_flags = ::std::os::raw::c_uint;
-#[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+pub const GUNYAH_MEM_ALLOW_READ : gunyah_map_flags = 1 ;
+pub const GUNYAH_MEM_ALLOW_WRITE : gunyah_map_flags = 2 ;
+pub const GUNYAH_MEM_ALLOW_EXEC : gunyah_map_flags = 4 ;
+pub const GUNYAH_MEM_ALLOW_RWX : gunyah_map_flags = 7 ;
+pub const GUNYAH_MEM_DEFAULT_ACCESS : gunyah_map_flags = 0 ;
+pub const GUNYAH_MEM_FORCE_LEND : gunyah_map_flags = 16 ;
+pub const GUNYAH_MEM_FORCE_SHARE : gunyah_map_flags = 32 ;
+pub const GUNYAH_MEM_UNMAP : gunyah_map_flags = 256 ;
+pub type gunyah_map_flags = :: std :: os :: raw :: c_uint ;
+#[repr (C)]
+#[derive (Debug , Default , Copy , Clone)]
 pub struct gunyah_map_cma_mem_args {
     pub label: u32,
-    pub guest_addr: u64,
-    pub flags: u32,
-    pub guest_mem_fd: u32,
-    pub offset: u64,
-    pub size: u64,
+    pub guest_addr : u64,
+    pub flags : u32,
+    pub guest_mem_fd : u32,
+    pub offset : u64,
+    pub size : u64,
 }

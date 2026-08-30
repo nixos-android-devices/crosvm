@@ -3,17 +3,16 @@
 // found in the LICENSE file.
 
 //! A crate for abstracting the underlying kernel hypervisor used in crosvm.
-
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
 pub mod aarch64;
 pub mod caps;
-#[cfg(all(unix, target_arch = "aarch64", feature = "geniezone"))]
-pub mod geniezone;
-#[cfg(all(unix, target_arch = "aarch64", feature = "gunyah"))]
+
+#[cfg(all(
+    unix,
+    any(target_arch = "arm", target_arch = "aarch64"),
+    feature = "gunyah"
+))]
 pub mod gunyah;
-#[cfg(target_arch = "aarch64")]
-#[cfg(all(unix, target_arch = "aarch64", feature = "halla"))]
-pub mod halla;
 #[cfg(all(windows, feature = "haxm"))]
 pub mod haxm;
 #[cfg(any(target_os = "android", target_os = "linux"))]
@@ -25,7 +24,12 @@ pub mod whpx;
 #[cfg(target_arch = "x86_64")]
 pub mod x86_64;
 
+#[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
+#[cfg(all(unix, feature = "geniezone"))]
+pub mod geniezone;
+
 use base::AsRawDescriptor;
+use base::RawDescriptor;
 use base::Event;
 use base::MappedRegion;
 use base::Protection;
@@ -36,7 +40,7 @@ use serde::Serialize;
 use vm_memory::GuestAddress;
 use vm_memory::GuestMemory;
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
 pub use crate::aarch64::*;
 pub use crate::caps::*;
 #[cfg(target_arch = "riscv64")]
@@ -44,36 +48,40 @@ pub use crate::riscv64::*;
 #[cfg(target_arch = "x86_64")]
 pub use crate::x86_64::*;
 
-cfg_if::cfg_if! {
-    if #[cfg(target_arch = "aarch64")] {
-        pub use CpuConfigAArch64 as CpuConfigArch;
-        pub use Hypervisor as HypervisorArch;
-        pub use VcpuAArch64 as VcpuArch;
-        pub use VcpuInitAArch64 as VcpuInitArch;
-        pub use VmAArch64 as VmArch;
-    } else if #[cfg(target_arch = "riscv64")] {
-        pub use CpuConfigRiscv64 as CpuConfigArch;
-        pub use Hypervisor as HypervisorArch;
-        pub use VcpuInitRiscv64 as VcpuInitArch;
-        pub use VcpuRiscv64 as VcpuArch;
-        pub use VmRiscv64 as VmArch;
-    } else if #[cfg(target_arch = "x86_64")] {
-        pub use CpuConfigX86_64 as CpuConfigArch;
-        pub use HypervisorX86_64 as HypervisorArch;
-        pub use VcpuInitX86_64 as VcpuInitArch;
-        pub use VcpuX86_64 as VcpuArch;
-        pub use VmX86_64 as VmArch;
-    }
-}
-
 /// An index in the list of guest-mapped memory regions.
 pub type MemSlot = u32;
+
+/// Per-operation policy for how a runtime-attached host region is accepted into a *protected*
+/// guest's stage-2 (Gunyah). Ignored (a plain no-op) by hypervisors whose runtime attach is a
+/// normal memslot (KVM / geniezone / Gunyah unprotected).
+///
+/// Chosen per call site, NOT from the command line. This used to document a
+/// `vm_accept=sync|false|async` CLI value; nothing parses one, and the launcher scripts that
+/// appear to pass it only mention it in comments. virtio-gpu hard-codes `Sync`
+/// (devices/src/virtio/gpu/virtio_gpu.rs), and the accept device itself is created for every
+/// protected VM (src/crosvm/sys/linux.rs), gated only by the debug escape
+/// `GUNYAH_ACCEPT_DEVICE_OFF=1`. Believing the old wording leads to thinking a change to the
+/// accept transport only affects an opt-in configuration, when it affects all of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum VmAccept {
+    /// Transparent: notify the in-VM accept module over the transport and WAIT for it to
+    /// `gh_rm_mem_accept` before returning. Any component uses add/remove exactly like upstream;
+    /// the RM handle is delivered to the generic guest-accept module (not the caller).
+    #[default]
+    Sync,
+    /// No transport: return the RM handle to the caller (e.g. virtio-gpu) so it drives the guest
+    /// accept itself and owns the handle for the symmetric release. Low-latency.
+    Off,
+    /// Notify the transport but return without waiting for the accept to complete. (Future.)
+    Async,
+}
 
 /// Range of GPA space. Starting from `guest_address` up to `size`.
 pub struct MemRegion {
     pub guest_address: GuestAddress,
     pub size: u64,
 }
+
 
 /// Signal to the hypervisor on kernels that support the KVM_CAP_USER_CONFIGURE_NONCOHERENT_DMA (or
 /// equivalent) that during user memory region (memslot) configuration, a guest page's memtype
@@ -117,6 +125,39 @@ pub enum BalloonEvent {
 /// Supported hypervisors.
 ///
 /// When adding a new one, also update the HypervisorFfi in crosvm_control/src/lib.rs
+#[cfg(target_arch = "aarch64")]
+pub use CpuConfigAArch64 as CpuConfigArch;
+#[cfg(target_arch = "riscv64")]
+pub use CpuConfigRiscv64 as CpuConfigArch;
+#[cfg(target_arch = "x86_64")]
+pub use CpuConfigX86_64 as CpuConfigArch;
+
+#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+pub use Hypervisor as HypervisorArch;
+#[cfg(target_arch = "x86_64")]
+pub use HypervisorX86_64 as HypervisorArch;
+
+#[cfg(target_arch = "aarch64")]
+pub use VcpuAArch64 as VcpuArch;
+#[cfg(target_arch = "riscv64")]
+pub use VcpuRiscv64 as VcpuArch;
+#[cfg(target_arch = "x86_64")]
+pub use VcpuX86_64 as VcpuArch;
+
+#[cfg(target_arch = "aarch64")]
+pub use VcpuInitAArch64 as VcpuInitArch;
+#[cfg(target_arch = "riscv64")]
+pub use VcpuInitRiscv64 as VcpuInitArch;
+#[cfg(target_arch = "x86_64")]
+pub use VcpuInitX86_64 as VcpuInitArch;
+
+#[cfg(target_arch = "aarch64")]
+pub use VmAArch64 as VmArch;
+#[cfg(target_arch = "riscv64")]
+pub use VmRiscv64 as VmArch;
+#[cfg(target_arch = "x86_64")]
+pub use VmX86_64 as VmArch;
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum HypervisorKind {
     Geniezone,
@@ -193,6 +234,46 @@ pub trait Vm: Send + Sync {
         cache: MemCacheType,
     ) -> Result<MemSlot>;
 
+    /// Runtime (post-boot) attach of a host-backed region at `guest_addr` into the running guest.
+    /// This is the universal dynamic-memory op the transparent `VmMemoryRequest::RegisterMemory`
+    /// path routes through, so gfxstream (and any component) calls add/remove exactly like upstream.
+    ///
+    /// Default (KVM / geniezone / Gunyah unprotected): a plain removable memslot via
+    /// [`Vm::add_memory_region`]; `accept` is ignored and it returns `None` (no guest-side accept
+    /// needed). Gunyah protected overrides this to SHARE the region and return the RM memparcel
+    /// handle. `Some(handle)` means a guest-side `gh_rm_mem_accept` is still required; who performs
+    /// it depends on `accept` (see [`VmAccept`]): `Off` hands the handle to the caller, `Sync`/`Async`
+    /// route it to the in-VM accept module over the transport.
+    fn runtime_share(
+        &self,
+        guest_addr: GuestAddress,
+        mem_region: Box<dyn MappedRegion>,
+        // Original mapping fd and byte offset when the region came from a descriptor.
+        // The fd remains valid for this synchronous call.
+        source_descriptor: Option<RawDescriptor>,
+        source_offset: u64,
+        read_only: bool,
+        cache: MemCacheType,
+        accept: VmAccept,
+    ) -> Result<(MemSlot, Option<u32>)> {
+        let _ = (source_descriptor, source_offset, accept);
+        let slot = self.add_memory_region(guest_addr, mem_region, read_only, false, cache)?;
+        Ok((slot, None))
+    }
+
+    /// Runtime detach of a region attached with [`Vm::runtime_share`]. Default: remove the memslot.
+    /// Gunyah protected overrides to reclaim the SHARE by label (`gpa >> 12`). The guest-side release
+    /// must already have happened, driven per `accept` symmetrically with the attach.
+    fn runtime_unshare(
+        &self,
+        guest_addr: GuestAddress,
+        slot: MemSlot,
+        accept: VmAccept,
+    ) -> Result<()> {
+        let _ = (guest_addr, accept);
+        self.remove_memory_region(slot).map(|_| ())
+    }
+
     /// Releases the long-term pin the VMM took over a runtime-shared region while handing it to
     /// the hypervisor, once the guest has accepted it -- or failed to.
     ///
@@ -202,6 +283,19 @@ pub trait Vm: Send + Sync {
     /// hypervisors that take no such pin this is a no-op.
     fn release_share_pin(&self, guest_addr: GuestAddress) {
         let _ = guest_addr;
+    }
+
+    /// Fold a sub-range of `fd` into 2 MiB folios. Default no-op; only Gunyah protected acts.
+    /// The file is a growable VMM-owned pool, so only the granted range is populated and the rest
+    /// remains sparse.
+    fn prepare_blob_range(
+        &self,
+        fd: &dyn AsRawDescriptor,
+        offset: u64,
+        size: u64,
+    ) -> Result<()> {
+        let _ = (fd, offset, size);
+        Ok(())
     }
 
     /// Does a synchronous msync of the memory mapped at `slot`, syncing `size` bytes starting at
@@ -223,8 +317,12 @@ pub trait Vm: Send + Sync {
     /// starting at `offset` from the start of the region, and with size `size`. `offset`
     /// must be page aligned.
     #[cfg(any(target_os = "android", target_os = "linux"))]
-    fn madvise_remove_memory_region(&self, slot: MemSlot, offset: usize, size: usize)
-        -> Result<()>;
+    fn madvise_remove_memory_region(
+        &self,
+        slot: MemSlot,
+        offset: usize,
+        size: usize,
+    ) -> Result<()>;
 
     /// Removes and drops the `UserMemoryRegion` that was previously added at the given slot.
     fn remove_memory_region(&self, slot: MemSlot) -> Result<Box<dyn MappedRegion>>;
@@ -406,6 +504,8 @@ pub(crate) trait VcpuSignalHandleInner {
 /// A virtual CPU holding a virtualized hardware thread's state, such as registers and interrupt
 /// state, which may be used to execute virtual machines.
 pub trait Vcpu: std::any::Any + Send + Sync {
+    /// Makes a shallow clone of this `Vcpu`.
+    /// Casts this architecture specific trait object to the base trait object `Vcpu`.
     /// Runs the VCPU until it exits, returning the reason for the exit.
     fn run(&self) -> Result<VcpuExit>;
 
@@ -463,6 +563,7 @@ pub trait Vcpu: std::any::Any + Send + Sync {
     /// allocated as the kernel expects, and that mutable pointers are owned.
     unsafe fn enable_raw_capability(&self, cap: u32, args: &[u64; 4]) -> Result<()>;
 }
+
 
 /// An address either in programmable I/O space or in memory mapped I/O space.
 #[derive(Copy, Clone, Debug, Serialize, Deserialize, PartialEq, Eq, std::hash::Hash)]
@@ -587,10 +688,10 @@ pub enum DeviceKind {
     /// VFIO device for direct access to devices from userspace
     Vfio,
     /// ARM virtual general interrupt controller v2
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
     ArmVgicV2,
     /// ARM virtual general interrupt controller v3
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
     ArmVgicV3,
     /// ARM virtual interrupt translation service
     #[cfg(target_arch = "aarch64")]
@@ -615,10 +716,7 @@ pub enum IrqSourceChip {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IrqSource {
-    Irqchip {
-        chip: IrqSourceChip,
-        pin: u32,
-    },
+    Irqchip { chip: IrqSourceChip, pin: u32 },
     Msi {
         address: u64,
         data: u32,
@@ -731,37 +829,6 @@ impl ProtectionType {
     }
 }
 
-/// Nested virtualization exposure policy.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum NestedMode {
-    /// Hide it from the guest.
-    #[cfg_attr(not(target_arch = "x86_64"), default)]
-    Off,
-    /// Expose it if the host supports it.
-    #[cfg_attr(target_arch = "x86_64", default)]
-    Auto,
-    /// Require it, failing to start the VM if the host cannot back it.
-    On,
-}
-
-/// Generic tri-state for discoverable features that can be user-enabled.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ToggleMode {
-    #[default]
-    Off,
-    Auto,
-    On,
-}
-
-impl ToggleMode {
-    /// Returns whether the feature could be enabled.
-    pub fn might_be_enabled(&self) -> bool {
-        !matches!(self, Self::Off)
-    }
-}
-
 /// The boot shim's ABI, re-exported so the arch code that loads the shim and the shim itself
 /// cannot disagree about it.
 #[cfg(all(any(target_arch = "arm", target_arch = "aarch64"), feature = "gunyah"))]
@@ -797,14 +864,45 @@ impl std::str::FromStr for LendMthpMode {
     }
 }
 
+/// Nested virtualization exposure policy.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NestedMode {
+    /// Hide it from the guest.
+    #[cfg_attr(not(target_arch = "x86_64"), default)]
+    Off,
+    /// Expose it if the host supports it.
+    #[cfg_attr(target_arch = "x86_64", default)]
+    Auto,
+    /// Require it, failing to start the VM if the host cannot back it.
+    On,
+}
+
+/// Generic tri-state for discoverable features that can be user-enabled.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToggleMode {
+    #[default]
+    Off,
+    Auto,
+    On,
+}
+
+impl ToggleMode {
+    /// Returns whether the feature could be enabled.
+    pub fn might_be_enabled(&self) -> bool {
+        !matches!(self, Self::Off)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Config {
     #[cfg(target_arch = "aarch64")]
     /// enable the Memory Tagging Extension in the guest
     pub mte: ToggleMode,
     pub protection_type: ProtectionType,
-    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
-    pub ffa: bool,
+    /// Force-disable read-only memory regions. Without it, the KVM backend makes a device's
+    /// read-only memory a read-only memslot when the host supports it.
     pub force_disable_readonly_mem: bool,
     /// Run mTHP preparation (drop caches, enable mTHP, populate, MADV_COLLAPSE,
     /// mlock) on lend regions before VM start. The mode selects single-parcel
@@ -818,8 +916,6 @@ impl Default for Config {
             #[cfg(target_arch = "aarch64")]
             mte: ToggleMode::Off,
             protection_type: ProtectionType::Unprotected,
-            #[cfg(all(target_os = "android", target_arch = "aarch64"))]
-            ffa: false,
             force_disable_readonly_mem: false,
             prepare_lend_mthp: None,
         }
