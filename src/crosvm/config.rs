@@ -931,6 +931,7 @@ pub struct Config {
     #[cfg(feature = "media")]
     pub simple_media_device: bool,
     pub simplefb: Option<SimplefbConfig>,
+    pub simplefb_wayland_sock: Option<PathBuf>,
     #[cfg(any(feature = "slirp-ring-capture", feature = "slirp-debug"))]
     pub slirp_capture_file: Option<String>,
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -1162,6 +1163,7 @@ impl Default for Config {
             #[cfg(feature = "media")]
             simple_media_device: Default::default(),
             simplefb: None,
+            simplefb_wayland_sock: None,
             #[cfg(any(feature = "slirp-ring-capture", feature = "slirp-debug"))]
             slirp_capture_file: None,
             #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]

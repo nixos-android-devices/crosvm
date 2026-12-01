@@ -380,8 +380,10 @@ fn create_virtio_devices(
             }
 
             #[cfg(feature = "vnc")]
-            let event_devices = if cfg.simplefb.is_some() && cfg.vnc_server.is_some() {
-                log::info!("GPU: simplefb+VNC mode — event_devices go to simplefb bridge");
+            let event_devices = if cfg.simplefb.is_some()
+                && (cfg.vnc_server.is_some() || cfg.simplefb_wayland_sock.is_some())
+            {
+                log::info!("GPU: simplefb display mode — event_devices go to simplefb bridge");
                 *simplefb_event_devices_out = event_devices;
                 Vec::new()
             } else {
@@ -407,7 +409,10 @@ fn create_virtio_devices(
     }
 
     #[cfg(feature = "vnc")]
-    if cfg.gpu_parameters.is_none() && cfg.simplefb.is_some() && cfg.vnc_server.is_some() {
+    if cfg.gpu_parameters.is_none()
+        && cfg.simplefb.is_some()
+        && (cfg.vnc_server.is_some() || cfg.simplefb_wayland_sock.is_some())
+    {
         let simplefb_cfg = cfg.simplefb.as_ref().unwrap();
         let mut event_devices = Vec::new();
 
@@ -4017,15 +4022,14 @@ fn run_control(
         }
     };
 
-    // If simplefb and a VNC display backend are both configured, spawn a bridge
-    // thread that polls guest memory and pushes frames to the VNC display.
+    // If simplefb and a display backend (VNC or Wayland) are configured, spawn a
+    // bridge thread that polls guest memory and pushes frames to that display.
     // In protected VM mode, the simplefb region is backed by a DMA-BUF from
     // the DMA heap and shared via map_cma_region (same as MMIO devices).
     // The display bridge reads from the host mmap of the same DMA-BUF.
     #[cfg(feature = "vnc")]
     let _simplefb_display_thread = (|| -> Option<std::thread::JoinHandle<()>> {
         let sfb_cfg = cfg.simplefb.as_ref()?;
-        let vnc_cfg = cfg.vnc_server.as_ref()?;
         let guest_mem = linux.vm.get_memory().clone();
         let bpp: u32 = match sfb_cfg.format.as_str() {
             "a8r8g8b8" | "x8r8g8b8" | "a8b8g8r8" => 4,
@@ -4059,12 +4063,18 @@ fn run_control(
             size: fb_size,
         };
 
-        let host = vnc_cfg.host.as_deref().unwrap_or("0.0.0.0");
-        let port = vnc_cfg.port.unwrap_or(5900);
-        let addr = format!("{}:{}", host, port);
-        let target = simplefb_display::VncDisplayTarget {
-            addr,
-            password: vnc_cfg.password.clone(),
+        let target = if let Some(path) = cfg.simplefb_wayland_sock.as_ref() {
+            simplefb_display::SimplefbDisplayTarget::Wayland { path: path.clone() }
+        } else {
+            let vnc_cfg = cfg.vnc_server.as_ref()?;
+            let host = vnc_cfg.host.as_deref().unwrap_or("0.0.0.0");
+            let port = vnc_cfg.port.unwrap_or(5900);
+            simplefb_display::SimplefbDisplayTarget::Vnc(
+                simplefb_display::VncDisplayTarget {
+                    addr: format!("{}:{}", host, port),
+                    password: vnc_cfg.password.clone(),
+                },
+            )
         };
 
         match simplefb_display::start_simplefb_display_thread(guest_mem, params, target, simplefb_event_devices) {

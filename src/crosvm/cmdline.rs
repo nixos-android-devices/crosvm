@@ -2023,6 +2023,10 @@ pub struct RunCommand {
     ///     format=FORMAT - pixel format (default: a8r8g8b8)
     pub simplefb: Option<SimplefbConfig>,
 
+    #[argh(option, arg_name = "PATH")]
+    /// display the simple framebuffer in a Wayland window using this socket
+    pub simplefb_wayland_sock: Option<PathBuf>,
+
     #[argh(
         option,
         arg_name = "[path=]PATH[,width=WIDTH][,height=HEIGHT][,name=NAME]",
@@ -3374,6 +3378,7 @@ impl TryFrom<RunCommand> for super::config::Config {
 
         cfg.battery_config = cmd.battery;
         cfg.simplefb = cmd.simplefb;
+        cfg.simplefb_wayland_sock = cmd.simplefb_wayland_sock;
 
         #[cfg(feature = "gdb")]
         {

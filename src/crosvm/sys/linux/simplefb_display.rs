@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 use std::time::Instant;
@@ -12,6 +13,7 @@ use base::WaitContext;
 use gpu_display::EventDevice;
 use gpu_display::GpuDisplay;
 use gpu_display::GpuDisplayExt;
+use gpu_display::SysGpuDisplayExt;
 use gpu_display::SurfaceType;
 use vm_control::gpu::DisplayMode;
 use vm_control::gpu::DisplayParameters;
@@ -32,32 +34,40 @@ pub struct VncDisplayTarget {
     pub password: Option<String>,
 }
 
+pub enum SimplefbDisplayTarget {
+    Vnc(VncDisplayTarget),
+    Wayland { path: PathBuf },
+}
+
 const DEFAULT_FPS: u32 = 30;
 
 pub fn start_simplefb_display_thread(
     guest_mem: GuestMemory,
     params: SimplefbDisplayParams,
-    target: VncDisplayTarget,
+    target: SimplefbDisplayTarget,
     event_devices: Vec<EventDevice>,
 ) -> Result<thread::JoinHandle<()>> {
     thread::Builder::new()
         .name("simplefb_display".into())
         .spawn(move || {
-            let display_result = GpuDisplay::open_vnc_tcp(
-                &target.addr,
-                params.width,
-                params.height,
-                target.password.clone(),
-            );
+            let display_result = match &target {
+                SimplefbDisplayTarget::Vnc(vnc) => GpuDisplay::open_vnc_tcp(
+                    &vnc.addr,
+                    params.width,
+                    params.height,
+                    vnc.password.clone(),
+                ),
+                SimplefbDisplayTarget::Wayland { path } => GpuDisplay::open_wayland(Some(path)),
+            };
             let mut display = match display_result {
                 Ok(d) => d,
                 Err(e) => {
-                    error!("simplefb: failed to open VNC display: {:?}", e);
+                    error!("simplefb: failed to open display: {:?}", e);
                     return;
                 }
             };
 
-            // Import input event devices so VNC input is routed to guest.
+            // Import input event devices so display input is routed to the guest.
             for ed in event_devices {
                 if let Err(e) = display.import_event_device(ed) {
                     error!("simplefb: failed to import event device: {:?}", e);
@@ -98,7 +108,7 @@ fn simplefb_display_loop(
     loop {
         let frame_start = Instant::now();
 
-        // Process any pending VNC input events and route to EventDevices.
+        // Process pending display input events and route them to EventDevices.
         if let Err(e) = display.dispatch_events() {
             match e {
                 gpu_display::GpuDisplayError::ConnectionBroken => {
