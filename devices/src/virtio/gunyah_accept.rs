@@ -52,8 +52,9 @@ const REQ_WIRE_LEN: usize = 32;
 // struct virtio_gunyah_accept_comp, little-endian.
 const COMP_WIRE_LEN: usize = 8;
 
-/// requestq + completionq.
-const QUEUE_SIZES: &[u16] = &[QUEUE_SIZE; 2];
+/// requestq, completionq, poolq. The Windows driver configures all three (poolq is unused for
+/// fixed pools), so the device must expose all three or its StartDevice fails.
+const QUEUE_SIZES: &[u16] = &[QUEUE_SIZE; 3];
 
 // Device config space: the resource-manager message-queue capability ids the guest's own accept
 // module needs. A guest with a device tree reads them from its "gunyah-resource-manager" node;
@@ -279,6 +280,8 @@ impl VirtioDevice for GunyahAccept {
 
         let req_queue = queues.remove(&0).unwrap();
         let comp_queue = queues.remove(&1).unwrap();
+        // Present only so the guest driver's all-three-queue setup succeeds.
+        let _pool_queue = queues.remove(&2);
         let tube = self
             .tube
             .take()

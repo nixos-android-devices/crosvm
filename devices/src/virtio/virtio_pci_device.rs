@@ -318,6 +318,11 @@ pub struct VirtioPciDevice {
     // is used to map/unmap files into the shared memory region.
     shared_memory_vm_memory_client: Option<VmMemoryClient>,
 
+    // Guest-physical base of the shared-memory BAR, refreshed whenever the guest programs the
+    // BAR in PCI config space. The allocator's address can differ from the guest's choice, and the
+    // runtime SHARE must land where the guest's stage-2 view of the BAR is.
+    shared_memory_bar_base: Option<Arc<AtomicU64>>,
+
     // API client for registration of ioevents when PCI BAR reprogramming is detected.
     ioevent_vm_memory_client: VmMemoryClient,
 
@@ -537,6 +542,7 @@ impl VirtioPciDevice {
             },
             iommu: None,
             shared_memory_vm_memory_client,
+            shared_memory_bar_base: None,
             ioevent_vm_memory_client,
             sleep_state: None,
             vm_control_tube: Arc::new(Mutex::new(vm_control_tube)),
@@ -887,6 +893,13 @@ impl PciDevice for VirtioPciDevice {
                 self.handle_pm_status_change(status);
             }
         }
+        // BAR programming happens through config writes; track the shared-memory BAR's current
+        // guest-physical address so runtime SHAREs land where the guest will access it.
+        if let Some(base) = &self.shared_memory_bar_base {
+            if let Some(bar) = self.config_regs.get_bar_configuration(SHMEM_BAR_NUM) {
+                base.store(bar.address(), Ordering::Relaxed);
+            }
+        }
     }
 
     fn setup_pci_config_mapping(
@@ -1117,6 +1130,7 @@ where
     // The allocator's BAR address can differ from the guest's chosen address (Windows relocates
     // the prefetchable BAR), and only the guest's address is backed by its stage-2 mapping.
     let shmem_base = Arc::new(AtomicU64::new(0));
+    virtio_pci_device.shared_memory_bar_base = Some(shmem_base.clone());
 
     let configs = virtio_pci_device.device.get_device_bars(address);
     let configs = if !configs.is_empty() {
