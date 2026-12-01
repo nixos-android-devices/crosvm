@@ -3,7 +3,9 @@
 
 #include <rfb/rfb.h>
 #include <rfb/keysym.h>
+#include <arpa/inet.h>
 #include <linux/input-event-codes.h>
+#include <netinet/in.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -188,7 +190,38 @@ static void vnc_server_set_bgrx_format(rfbScreenInfoPtr screen) {
     screen->serverFormat.blueMax    = 0xFF;
 }
 
-vnc_server_t* vnc_server_create(int width, int height, int port, const char* password) {
+/* Bind the RFB server to a numeric IPv4/IPv6 literal, or both families when
+ * host is empty/wildcard. LibVNCServer takes IPv4 as an in_addr and IPv6 as a
+ * string; port 0 disables that family. A non-literal host is refused rather
+ * than silently falling back to every interface. */
+static int vnc_server_set_listen(rfbScreenInfoPtr screen, const char* host, int port) {
+    struct in_addr v4;
+    struct in6_addr v6;
+
+    screen->port = port;
+    screen->ipv6port = port;
+    if (host == NULL || host[0] == '\0'
+        || strcmp(host, "0.0.0.0") == 0 || strcmp(host, "::") == 0)
+        return 0;
+
+    if (inet_pton(AF_INET, host, &v4) == 1) {
+        screen->listenInterface = v4.s_addr;
+        screen->ipv6port = 0;
+        return 0;
+    }
+    if (inet_pton(AF_INET6, host, &v6) == 1) {
+        screen->listen6Interface = strdup(host);
+        if (!screen->listen6Interface)
+            return -1;
+        screen->port = 0;
+        return 0;
+    }
+    rfbErr("VNC: listen address \"%s\" is not an IPv4 or IPv6 literal\n", host);
+    return -1;
+}
+
+vnc_server_t* vnc_server_create(int width, int height, const char* host, int port,
+                                const char* password) {
     vnc_server_t* server = calloc(1, sizeof(vnc_server_t));
     if (!server)
         return NULL;
@@ -199,15 +232,20 @@ vnc_server_t* vnc_server_create(int width, int height, int port, const char* pas
         free(server);
         return NULL;
     }
+    /* Before the framebuffer, so a host that cannot be bound costs nothing. */
+    if (vnc_server_set_listen(server->screen, host, port) != 0) {
+        rfbScreenCleanup(server->screen);
+        free(server);
+        return NULL;
+    }
     server->screen->frameBuffer = calloc(width * height, 4);
     if (!server->screen->frameBuffer) {
+        free(server->screen->listen6Interface);
         rfbScreenCleanup(server->screen);
         free(server);
         return NULL;
     }
     server->screen->desktopName = "crosvm";
-    server->screen->port = port;
-    server->screen->ipv6port = port;
     server->screen->alwaysShared = TRUE;
     server->screen->screenData = server;
     server->screen->kbdAddEvent = vnc_kbd_callback;
@@ -284,6 +322,8 @@ void vnc_server_destroy(vnc_server_t* server) {
         rfbShutdownServer(server->screen, TRUE);
         free(server->screen->frameBuffer);
         server->screen->frameBuffer = NULL;
+        free(server->screen->listen6Interface);
+        server->screen->listen6Interface = NULL;
         rfbScreenCleanup(server->screen);
     }
     pthread_mutex_destroy(&server->ring_lock);

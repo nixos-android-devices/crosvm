@@ -40,6 +40,7 @@ extern "C" {
     fn vnc_server_create(
         width: c_int,
         height: c_int,
+        host: *const c_char,
         port: c_int,
         password: *const c_char,
     ) -> *mut std::ffi::c_void;
@@ -165,11 +166,17 @@ impl DisplayVnc {
     ) -> GpuDisplayResult<DisplayVnc> {
         let event = Event::new().map_err(|_| GpuDisplayError::CreateEvent)?;
 
-        let port = addr
-            .rsplit(':')
-            .next()
-            .and_then(|p| p.parse::<c_int>().ok())
-            .unwrap_or(5900);
+        // "host:port"; the last colon is the separator, so an unbracketed
+        // IPv6 literal also works. A bracketed host is unwrapped.
+        let (host, port) = match addr.rsplit_once(':') {
+            Some((h, p)) => (
+                h.trim_start_matches('[').trim_end_matches(']'),
+                p.parse::<c_int>().unwrap_or(5900),
+            ),
+            None => ("", 5900),
+        };
+        let c_host =
+            std::ffi::CString::new(host).map_err(|_| GpuDisplayError::Allocate)?;
 
         let c_password;
         let password_ptr = match &password {
@@ -182,10 +189,16 @@ impl DisplayVnc {
         };
 
         let server_ptr = unsafe {
-            vnc_server_create(width as c_int, height as c_int, port, password_ptr)
+            vnc_server_create(
+                width as c_int,
+                height as c_int,
+                c_host.as_ptr(),
+                port,
+                password_ptr,
+            )
         };
         if server_ptr.is_null() {
-            base::error!("VNC server failed to start on port {}", port);
+            base::error!("VNC server failed to start on {}:{}", host, port);
             return Err(GpuDisplayError::Allocate);
         }
 
@@ -194,7 +207,7 @@ impl DisplayVnc {
         }
 
         unsafe { vnc_server_start(server_ptr) };
-        base::info!("VNC server started on TCP port {}", port);
+        base::info!("VNC server started on {}:{}", host, port);
 
         let server = Arc::new(VncServerHandle { ptr: server_ptr });
 

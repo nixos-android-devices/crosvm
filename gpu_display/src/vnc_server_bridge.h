@@ -22,7 +22,8 @@ struct vnc_input_event {
     uint8_t  button_mask;
 };
 
-vnc_server_t* vnc_server_create(int width, int height, int port, const char* password);
+vnc_server_t* vnc_server_create(int width, int height, const char* host, int port,
+                                const char* password);
 void vnc_server_start(vnc_server_t* server);
 int vnc_server_has_input_events(vnc_server_t* server);
 int vnc_server_resize(vnc_server_t* server, int width, int height);
