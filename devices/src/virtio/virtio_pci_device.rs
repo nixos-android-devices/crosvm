@@ -4,6 +4,7 @@
 
 use std::any::Any;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 #[cfg(target_arch = "x86_64")]
@@ -1112,6 +1113,11 @@ where
         .pci_address
         .expect("allocate_address must be called prior to allocate_device_bars");
 
+    // Guest physical base of the shared-memory BAR as programmed in the PCI configuration space.
+    // The allocator's BAR address can differ from the guest's chosen address (Windows relocates
+    // the prefetchable BAR), and only the guest's address is backed by its stage-2 mapping.
+    let shmem_base = Arc::new(AtomicU64::new(0));
+
     let configs = virtio_pci_device.device.get_device_bars(address);
     let configs = if !configs.is_empty() {
         configs
@@ -1152,7 +1158,12 @@ where
             SharedMemoryPrepareType::DynamicPerMapping
         };
 
-        let vm_requester = Box::new(VmRequester::new(vm_memory_client, alloc, prepare_type));
+        let vm_requester = Box::new(VmRequester::new(
+            vm_memory_client,
+            alloc,
+            prepare_type,
+            shmem_base.clone(),
+        ));
         virtio_pci_device
             .device
             .set_shared_memory_mapper(vm_requester);
@@ -1160,6 +1171,7 @@ where
         vec![config]
     };
     let mut ranges = vec![];
+    let mut shmem_bar: Option<(u64, u64)> = None;
     for config in configs {
         let device_addr = alloc_fn(
             config.size(),
@@ -1173,16 +1185,40 @@ where
                 .prefetchable(config.is_prefetchable())
                 .align(config.size()),
         )?;
+        // The Windows guest relocates the 256 MiB prefetchable shared-memory BAR into its high
+        // prefetchable window at 0x300000000. The host must place the shared region at the same
+        // IPA; it lies inside the Gunyah IPA layout (high MMIO window, below size-max), so the
+        // runtime SHARE gets a working stage-2 entry. Do not register this BAR on the mmio bus:
+        // its access is served as shared memory by the stage-2 mapping, and an mmio-bus entry at
+        // 0x300000000 overlaps the PCI high-MMIO window device.
+        let device_addr = if config.bar_index() as usize == SHMEM_BAR_NUM {
+            0x3_0000_0000
+        } else {
+            device_addr
+        };
+        let bar_index = config.bar_index();
+        let bar_size = config.size();
         let config = config.set_address(device_addr);
         let _device_bar = virtio_pci_device
             .config_regs
             .add_pci_bar(config)
             .map_err(|e| PciDeviceError::IoRegistrationFailed(device_addr, e))?;
-        ranges.push(BarRange {
-            addr: device_addr,
-            size: config.size(),
-            prefetchable: false,
-        });
+        if bar_index as usize == SHMEM_BAR_NUM {
+            shmem_bar = Some((device_addr, bar_size));
+        } else {
+            ranges.push(BarRange {
+                addr: device_addr,
+                size: bar_size,
+                prefetchable: false,
+            });
+        }
+    }
+
+    if let Some(bar) = virtio_pci_device
+        .config_regs
+        .get_bar_configuration(SHMEM_BAR_NUM)
+    {
+        shmem_base.store(bar.address(), Ordering::Relaxed);
     }
 
     if virtio_pci_device
@@ -1190,8 +1226,9 @@ where
         .get_shared_memory_region()
         .is_some()
     {
-        let shmem_region = AddressRange::from_start_and_size(ranges[0].addr, ranges[0].size)
-            .expect("invalid shmem region");
+        let (addr, size) = shmem_bar.expect("shared memory BAR was not allocated");
+        let shmem_region =
+            AddressRange::from_start_and_size(addr, size).expect("invalid shmem region");
         virtio_pci_device
             .device
             .set_shared_memory_region(shmem_region);
@@ -1500,6 +1537,10 @@ struct VmRequester {
     mappings: BTreeMap<u64, VmMemoryRegionId>,
     prepare_type: SharedMemoryPrepareType,
     prepared: bool,
+    /// Guest physical base of the shared-memory BAR as programmed in the PCI configuration
+    /// space. The allocator's BAR address can differ from the guest's chosen address (Windows
+    /// relocates the prefetchable BAR), and only the guest's address is backed by its stage-2.
+    shmem_base: Arc<AtomicU64>,
 }
 
 impl VmRequester {
@@ -1507,6 +1548,7 @@ impl VmRequester {
         vm_memory_client: VmMemoryClient,
         alloc: Alloc,
         prepare_type: SharedMemoryPrepareType,
+        shmem_base: Arc<AtomicU64>,
     ) -> Self {
         Self {
             vm_memory_client,
@@ -1514,6 +1556,7 @@ impl VmRequester {
             mappings: BTreeMap::new(),
             prepare_type,
             prepared: false,
+            shmem_base,
         }
     }
 }
@@ -1561,10 +1604,9 @@ impl SharedMemoryMapper for VmRequester {
             .vm_memory_client
             .register_memory(
                 source,
-                VmMemoryDestination::ExistingAllocation {
-                    allocation: self.alloc,
-                    offset,
-                },
+                VmMemoryDestination::GuestPhysicalAddress(
+                    self.shmem_base.load(Ordering::Relaxed) + offset,
+                ),
                 prot,
                 cache,
             )
@@ -1597,10 +1639,9 @@ impl SharedMemoryMapper for VmRequester {
             .vm_memory_client
             .register_memory_for_blob(
                 source,
-                VmMemoryDestination::ExistingAllocation {
-                    allocation: self.alloc,
-                    offset,
-                },
+                VmMemoryDestination::GuestPhysicalAddress(
+                    self.shmem_base.load(Ordering::Relaxed) + offset,
+                ),
                 prot,
                 cache,
                 vm_accept,

@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use base::error;
+use base::info;
 use base::FromRawDescriptor;
 use base::IntoRawDescriptor;
 use base::Protection;
@@ -1738,6 +1739,71 @@ fn guest_pool_offset(
             .suspend()
             .context("failed to suspend rutabaga")
     }
+    /// Reset the device to a clean state on a guest-initiated device reset: release the blob
+    /// mappings, forget each scanout's resource association and drop every resource/context
+    /// (ours and rutabaga's), while keeping the rutabaga render server alive so re-init is
+    /// instant. Lets a guest that takes the device over from another one (UEFI firmware -> OS)
+    /// recreate resource ids from scratch -- rutabaga rejects a duplicate resource id otherwise.
+    pub fn reset(&mut self) -> anyhow::Result<()> {
+        // Release every runtime-SHAREd blob mapping before dropping the resource table. Each
+        // mapped blob holds an RM memparcel at its BAR IPA; the previous driver (typically UEFI
+        // firmware handing over to the OS) cannot release those after the reset, so without this
+        // they stay live for the VM's lifetime and every later SHARE of the same guest addresses
+        // is refused with GUNYAH_RM_ERROR_DENIED -- which breaks the incoming driver's device
+        // bring-up. remove_mapping drives the guest release over the accept transport and then
+        // reclaims the parcel.
+        let mapped_ids: Vec<u32> = self
+            .resources
+            .iter()
+            .filter(|(_, resource)| resource.shmem_offset.is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in mapped_ids {
+            if let Err(e) = self.resource_unmap_blob(id) {
+                base::warn!("gpu reset: unmapping blob {} failed: {:?}", id, e);
+            }
+        }
+
+        for scanout in self.scanouts.values_mut() {
+            scanout.resource_id = None;
+            // Drop the previous guest's surface: update_scanout_resource() only recreates a
+            // surface when the modeset size differs from scanout.width/height, so after the
+            // restore below, an OS modeset to the configured size would otherwise keep using a
+            // stale firmware-geometry surface (its content posted top-left into a larger frame).
+            scanout.release_surface(&self.display);
+            // Also restore the configured boot resolution. set_scanout() tracks the guest's
+            // modesets in scanout.width/height, which GET_DISPLAY_INFO then reports; a device
+            // reset means a NEW guest is taking over, and the previous guest's last modeset
+            // (e.g. the UEFI firmware console at 800x600) must not leak into it. The guest
+            // virtio-gpu driver prunes any EDID *preferred* mode that mismatches display info
+            // by >16px, so a leaked firmware resolution permanently locks the OS out of the
+            // configured mode and it falls back to an arbitrary (wrong-aspect) one.
+            if let Some(params) = &scanout.display_params {
+                if let DisplayMode::Windowed(width, height) = params.mode {
+                    info!(
+                        "gpu reset: scanout {:?} restored {}x{} -> {}x{}, surface dropped",
+                        scanout.scanout_id, scanout.width, scanout.height, width, height
+                    );
+                    scanout.width = width;
+                    scanout.height = height;
+                }
+            }
+        }
+        self.cursor_scanout.resource_id = None;
+        self.cursor_scanout.parent_scanout_id = None;
+        self.cursor_scanout.release_surface(&self.display);
+        // Drop every rutabaga resource before forgetting our table; the crates.io
+        // rutabaga_gfx has no whole-device reset, so unref resource by resource. The next guest
+        // can then recreate ids from a clean slate, while the render server stays alive.
+        for resource_id in self.resources.keys().copied().collect::<Vec<_>>() {
+            if let Err(e) = self.rutabaga.unref_resource(resource_id) {
+                base::warn!("gpu reset: unref resource {} failed: {:?}", resource_id, e);
+            }
+        }
+        self.resources.clear();
+        Ok(())
+    }
+
 
     pub fn snapshot(&self) -> anyhow::Result<VirtioGpuSnapshot> {
         let snapshot_directory_tempdir = if let Some(dir) = &self.snapshot_scratch_directory {

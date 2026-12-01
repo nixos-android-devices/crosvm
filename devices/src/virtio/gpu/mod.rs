@@ -416,6 +416,26 @@ pub struct ReturnDescriptor {
     pub len: u32,
 }
 
+/// DroidVM GPU features 7/8: the fixed boot-shared guest pool, announced to the guest through
+/// the virtio-gpu device config (DVMPOOL1/DVMVRAM1) because the Windows KMD discovers it there.
+/// The region is created by the arch memory layout (`--pre-alloc gpu-guest-mb`) and handed over
+/// through the environment; absent means the guest falls back to per-blob backing.
+fn droidvm_boot_pool() -> Option<(u64, u64)> {
+    let base = std::env::var("CROSVM_DROIDVM_POOL_GPA")
+        .ok()?
+        .parse::<u64>()
+        .ok()?;
+    let size = std::env::var("CROSVM_DROIDVM_POOL_SIZE")
+        .ok()?
+        .parse::<u64>()
+        .ok()?;
+    if base == 0 || size == 0 {
+        None
+    } else {
+        Some((base, size))
+    }
+}
+
 pub struct Frontend {
     fence_state: Arc<Mutex<FenceState>>,
     virtio_gpu: VirtioGpu,
@@ -1574,6 +1594,10 @@ pub struct Gpu {
     gpu_display_wait_descriptor_ctrl_rd: Option<RecvTube>,
     capset_mask: u64,
     remote_capset_mask: u64,
+    /// How many scanouts the guest is told about. A display-server guest with several configured
+    /// displays gets one per display; advertising the full maximum with fewer displays makes
+    /// Windows-on-ARM drive outputs that do not exist.
+    num_scanouts: u32,
     #[cfg(any(target_os = "android", target_os = "linux"))]
     gpu_cgroup_path: Option<PathBuf>,
     snapshot_scratch_directory: Option<PathBuf>,
@@ -1597,6 +1621,7 @@ impl Gpu {
         if display_params.is_empty() {
             display_params.push(Default::default());
         }
+        let num_scanouts = display_params.len().min(VIRTIO_GPU_MAX_SCANOUTS) as u32;
 
         let mut rutabaga_paths: Vec<RutabagaPath> = Vec::new();
         for (name, path) in paths {
@@ -1651,6 +1676,7 @@ impl Gpu {
             gpu_display_wait_descriptor_ctrl_rd: Some(gpu_display_wait_descriptor_ctrl_rd),
             capset_mask: gpu_parameters.capset_mask,
             remote_capset_mask: gpu_parameters.remote_capset_mask,
+            num_scanouts,
             #[cfg(any(target_os = "android", target_os = "linux"))]
             gpu_cgroup_path: gpu_cgroup_path.cloned(),
             snapshot_scratch_directory: gpu_parameters.snapshot_scratch_path.clone(),
@@ -1861,7 +1887,7 @@ impl Gpu {
         virtio_gpu_config {
             events_read: Le32::from(events_read),
             events_clear: Le32::from(0),
-            num_scanouts: Le32::from(VIRTIO_GPU_MAX_SCANOUTS as u32),
+            num_scanouts: Le32::from(self.num_scanouts),
             num_capsets: Le32::from(num_capsets),
         }
     }
@@ -1940,6 +1966,13 @@ impl VirtioDevice for Gpu {
             }
         }
 
+        // DroidVM features 7 (fixed boot-shared pool) and 8 (host3d VRAM budget), announced only
+        // when the arch layout created the gpu_guest pool. The Windows KMD reads the pool
+        // descriptor from the device config at offset 16.
+        if droidvm_boot_pool().is_some() {
+            virtio_gpu_features |= 1 << 7 | 1 << 8;
+        }
+
         self.base_features | virtio_gpu_features
     }
 
@@ -1954,12 +1987,23 @@ impl VirtioDevice for Gpu {
         } else {
             self.display_event.is_pending()
         };
-        copy_config(
-            data,
-            0,
-            self.get_config(display_event_pending).as_bytes(),
-            offset,
-        );
+        // Base virtio-gpu config, then the DroidVM pool descriptor the Windows KMD reads at
+        // offsets 16..64 when features 7/8 are negotiated:
+        //   16: "DVMPOOL1"; 24: version=1; 28: kind=1; 32: base; 40: size;
+        //   48: "DVMVRAM1"; 56: VRAM budget bytes.
+        let cfg = self.get_config(display_event_pending);
+        let mut buf = [0u8; 64];
+        buf[..16].copy_from_slice(cfg.as_bytes());
+        if let Some((base, size)) = droidvm_boot_pool() {
+            buf[16..24].copy_from_slice(b"DVMPOOL1");
+            buf[24..28].copy_from_slice(&1u32.to_le_bytes());
+            buf[28..32].copy_from_slice(&1u32.to_le_bytes());
+            buf[32..40].copy_from_slice(&base.to_le_bytes());
+            buf[40..48].copy_from_slice(&size.to_le_bytes());
+            buf[48..56].copy_from_slice(b"DVMVRAM1");
+            buf[56..64].copy_from_slice(&size.to_le_bytes());
+        }
+        copy_config(data, 0, &buf, offset);
     }
 
     fn write_config(&mut self, offset: u64, data: &[u8]) {

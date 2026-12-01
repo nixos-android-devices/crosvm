@@ -1041,6 +1041,13 @@ impl arch::LinuxArch for AArch64 {
                     .growable_pool(spec.prealloc, spec.step)
                     .max_grants(spec.max_grants),
             ));
+            if spec.purpose == MemoryRegionPurpose::GpuPoolGuest {
+                // The Windows KMD discovers the pool through the virtio-gpu device config
+                // (DVMPOOL1/DVMVRAM1, features 7/8) rather than a device tree: publish the
+                // layout through the environment the GPU device reads.
+                std::env::set_var("CROSVM_DROIDVM_POOL_GPA", base.to_string());
+                std::env::set_var("CROSVM_DROIDVM_POOL_SIZE", spec.size.to_string());
+            }
             base::info!(
                 "GH-POOL: {} pool {:#x}..{:#x} prealloc {:#x} step {:#x} ({} --mem)",
                 spec.name,
