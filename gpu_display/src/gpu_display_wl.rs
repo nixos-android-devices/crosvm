@@ -35,6 +35,9 @@ use linux_input_sys::virtio_input_event;
 use sync::Waitable;
 use vm_control::gpu::DisplayParameters;
 
+/// Number of multitouch slots the guest device exposes (ABS_MT_SLOT max).
+const MAX_TOUCH_SLOTS: usize = 10;
+
 use crate::DisplayExternalResourceImport;
 use crate::DisplayT;
 use crate::EventDeviceKind;
@@ -205,6 +208,8 @@ pub struct DisplayWl {
     ctx: DwlContext,
     current_event: Option<dwl_event>,
     mt_tracking_id: u16,
+    touch_ids: [i32; MAX_TOUCH_SLOTS + 1],
+    touch_count: u32,
 }
 
 /// Error logging callback used by wrapped C implementation.
@@ -267,6 +272,8 @@ impl DisplayWl {
             ctx,
             current_event: None,
             mt_tracking_id: 0u16,
+            touch_ids: [-1; MAX_TOUCH_SLOTS + 1],
+            touch_count: 0,
         })
     }
 
@@ -288,10 +295,6 @@ impl DisplayWl {
         let cur_id: i32 = self.mt_tracking_id as i32;
         self.mt_tracking_id = self.mt_tracking_id.wrapping_add(1);
         cur_id
-    }
-
-    fn current_tracking_id(&self) -> i32 {
-        self.mt_tracking_id as i32
     }
 }
 
@@ -328,21 +331,40 @@ impl DisplayT for DisplayWl {
                     device_type: EventDeviceKind::Keyboard,
                 })
             }
-            // TODO(tutankhamen): slot is always 0, because all the input
-            // events come from mouse device, i.e. only one touch is possible at a time.
-            // Full MT protocol has to be implemented and properly wired later.
-            DWL_EVENT_TYPE_TOUCH_DOWN | DWL_EVENT_TYPE_TOUCH_MOTION => {
-                let tracking_id = if event.event_type == DWL_EVENT_TYPE_TOUCH_DOWN {
-                    self.next_tracking_id()
-                } else {
-                    self.current_tracking_id()
-                };
+            // The guest exposes a multitouch device with slots 0..=MAX_TOUCH_SLOTS.
+            DWL_EVENT_TYPE_TOUCH_DOWN => {
+                let id = event.params[0].clamp(0, MAX_TOUCH_SLOTS as i32) as usize;
+                let x = max(0, event.params[1]);
+                let y = max(0, event.params[2]);
+                let tracking_id = self.next_tracking_id();
 
+                self.touch_ids[id] = tracking_id;
+                self.touch_count += 1;
                 let events = vec![
-                    virtio_input_event::multitouch_slot(0),
+                    virtio_input_event::multitouch_slot(id as i32),
                     virtio_input_event::multitouch_tracking_id(tracking_id),
-                    virtio_input_event::multitouch_absolute_x(max(0, event.params[0])),
-                    virtio_input_event::multitouch_absolute_y(max(0, event.params[1])),
+                    virtio_input_event::multitouch_absolute_x(x),
+                    virtio_input_event::multitouch_absolute_y(y),
+                    virtio_input_event::touch(true),
+                ];
+                Some(GpuDisplayEvents {
+                    events,
+                    device_type: EventDeviceKind::Touchscreen,
+                })
+            }
+            DWL_EVENT_TYPE_TOUCH_MOTION => {
+                let id = event.params[0].clamp(0, MAX_TOUCH_SLOTS as i32) as usize;
+                let x = max(0, event.params[1]);
+                let y = max(0, event.params[2]);
+                let tracking_id = self.touch_ids[id];
+
+                if tracking_id < 0 {
+                    return None;
+                }
+                let events = vec![
+                    virtio_input_event::multitouch_slot(id as i32),
+                    virtio_input_event::multitouch_absolute_x(x),
+                    virtio_input_event::multitouch_absolute_y(y),
                     virtio_input_event::touch(true),
                 ];
                 Some(GpuDisplayEvents {
@@ -351,11 +373,34 @@ impl DisplayT for DisplayWl {
                 })
             }
             DWL_EVENT_TYPE_TOUCH_UP => {
-                let events = vec![
-                    virtio_input_event::multitouch_slot(0),
-                    virtio_input_event::multitouch_tracking_id(-1),
-                    virtio_input_event::touch(false),
-                ];
+                let id = event.params[0].clamp(0, MAX_TOUCH_SLOTS as i32) as usize;
+                let mut events = vec![virtio_input_event::multitouch_slot(id as i32)];
+
+                if self.touch_ids[id] >= 0 {
+                    self.touch_ids[id] = -1;
+                    self.touch_count = self.touch_count.saturating_sub(1);
+                    events.push(virtio_input_event::multitouch_tracking_id(-1));
+                    if self.touch_count == 0 {
+                        events.push(virtio_input_event::touch(false));
+                    }
+                }
+                Some(GpuDisplayEvents {
+                    events,
+                    device_type: EventDeviceKind::Touchscreen,
+                })
+            }
+            DWL_EVENT_TYPE_TOUCH_CANCEL => {
+                let mut events = Vec::new();
+
+                for id in 0..=MAX_TOUCH_SLOTS {
+                    if self.touch_ids[id] >= 0 {
+                        self.touch_ids[id] = -1;
+                        events.push(virtio_input_event::multitouch_slot(id as i32));
+                        events.push(virtio_input_event::multitouch_tracking_id(-1));
+                    }
+                }
+                self.touch_count = 0;
+                events.push(virtio_input_event::touch(false));
                 Some(GpuDisplayEvents {
                     events,
                     device_type: EventDeviceKind::Touchscreen,

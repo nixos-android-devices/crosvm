@@ -51,6 +51,7 @@ const uint32_t DWL_EVENT_TYPE_POINTER_BUTTON = 0x13;
 const uint32_t DWL_EVENT_TYPE_TOUCH_DOWN     = 0x20;
 const uint32_t DWL_EVENT_TYPE_TOUCH_UP       = 0x21;
 const uint32_t DWL_EVENT_TYPE_TOUCH_MOTION   = 0x22;
+const uint32_t DWL_EVENT_TYPE_TOUCH_CANCEL   = 0x23;
 
 const uint32_t DWL_SURFACE_FLAG_RECEIVE_INPUT = 1 << 0;
 const uint32_t DWL_SURFACE_FLAG_HAS_ALPHA     = 1 << 1;
@@ -89,8 +90,10 @@ struct output {
 struct input {
 	struct wl_keyboard *wl_keyboard;
 	struct wl_pointer *wl_pointer;
+	struct wl_touch *wl_touch;
 	struct wl_surface *keyboard_input_surface;
 	struct wl_surface *pointer_input_surface;
+	struct wl_surface *touch_input_surface;
 	int32_t pointer_x;
 	int32_t pointer_y;
 	bool pointer_lbutton_state;
@@ -276,6 +279,126 @@ static void dwl_context_push_event(struct dwl_context *self,
 		self->event_write_pos = 0;
 }
 
+/*
+ * A dwl surface is shown at surface->width / surface->scale logical pixels (through
+ * wp_viewport or wl_surface_set_buffer_scale), so Wayland pointer and touch
+ * coordinates are in that smaller space while the guest expects buffer pixels.
+ */
+static struct dwl_surface *dwl_context_surface_for_wl_surface(struct dwl_context *self,
+							      struct wl_surface *wl_surface)
+{
+	size_t i;
+
+	for (i = 0; i < MAX_BUFFER_COUNT; i++) {
+		if (self->surfaces[i] && self->surfaces[i]->wl_surface == wl_surface)
+			return self->surfaces[i];
+	}
+
+	return NULL;
+}
+
+static int32_t dwl_surface_coord(struct dwl_context *self, struct wl_surface *wl_surface,
+				 wl_fixed_t value, bool vertical)
+{
+	struct dwl_surface *surface = dwl_context_surface_for_wl_surface(self, wl_surface);
+	double scale = (surface && surface->scale > 0) ? surface->scale : 1.0;
+	double scaled = wl_fixed_to_double(value) * scale;
+	int32_t limit, coord;
+
+	if (!surface)
+		return (int32_t)scaled;
+
+	limit = (int32_t)(vertical ? surface->height : surface->width) - 1;
+	coord = (int32_t)(scaled + 0.5);
+	if (coord < 0)
+		coord = 0;
+	if (coord > limit)
+		coord = limit;
+
+	return coord;
+}
+
+static void wl_touch_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
+			  uint32_t time, struct wl_surface *surface, int32_t id,
+			  wl_fixed_t x, wl_fixed_t y)
+{
+	struct dwl_context *context = (struct dwl_context *)data;
+	struct dwl_event event = {0};
+
+	(void)wl_touch;
+	(void)serial;
+	(void)time;
+
+	context->input.touch_input_surface = surface;
+	event.surface_descriptor = surface;
+	event.event_type = DWL_EVENT_TYPE_TOUCH_DOWN;
+	event.params[0] = id;
+	event.params[1] = dwl_surface_coord(context, surface, x, false);
+	event.params[2] = dwl_surface_coord(context, surface, y, true);
+	dwl_context_push_event(context, &event);
+}
+
+static void wl_touch_up(void *data, struct wl_touch *wl_touch, uint32_t serial,
+			uint32_t time, int32_t id)
+{
+	struct dwl_context *context = (struct dwl_context *)data;
+	struct dwl_event event = {0};
+
+	(void)wl_touch;
+	(void)serial;
+	(void)time;
+
+	event.surface_descriptor = context->input.touch_input_surface;
+	event.event_type = DWL_EVENT_TYPE_TOUCH_UP;
+	event.params[0] = id;
+	dwl_context_push_event(context, &event);
+}
+
+static void wl_touch_motion(void *data, struct wl_touch *wl_touch, uint32_t time,
+			    int32_t id, wl_fixed_t x, wl_fixed_t y)
+{
+	struct dwl_context *context = (struct dwl_context *)data;
+	struct dwl_event event = {0};
+
+	(void)wl_touch;
+	(void)time;
+
+	struct wl_surface *surface = context->input.touch_input_surface;
+
+	event.surface_descriptor = surface;
+	event.event_type = DWL_EVENT_TYPE_TOUCH_MOTION;
+	event.params[0] = id;
+	event.params[1] = dwl_surface_coord(context, surface, x, false);
+	event.params[2] = dwl_surface_coord(context, surface, y, true);
+	dwl_context_push_event(context, &event);
+}
+
+static void wl_touch_frame(void *data, struct wl_touch *wl_touch)
+{
+	(void)data;
+	(void)wl_touch;
+}
+
+static void wl_touch_cancel(void *data, struct wl_touch *wl_touch)
+{
+	struct dwl_context *context = (struct dwl_context *)data;
+	struct dwl_event event = {0};
+
+	(void)wl_touch;
+
+	event.event_type = DWL_EVENT_TYPE_TOUCH_CANCEL;
+	event.params[0] = -1;
+	dwl_context_push_event(context, &event);
+}
+
+static const struct wl_touch_listener wl_touch_listener = {
+	.down = wl_touch_down,
+	.up = wl_touch_up,
+	.motion = wl_touch_motion,
+	.frame = wl_touch_frame,
+	.cancel = wl_touch_cancel,
+};
+
 static void wl_keyboard_enter(void *data, struct wl_keyboard *wl_keyboard,
 			      uint32_t serial, struct wl_surface *surface,
 			      struct wl_array *keys)
@@ -398,13 +521,14 @@ static void pointer_motion_handler(void *data, struct wl_pointer *wl_pointer,
 	(void)wl_pointer;
 	(void)time;
 
-	input->pointer_x = wl_fixed_to_int(x);
-	input->pointer_y = wl_fixed_to_int(y);
+	input->pointer_x = dwl_surface_coord(context, input->pointer_input_surface, x, false);
+	input->pointer_y = dwl_surface_coord(context, input->pointer_input_surface, y, true);
 	if (input->pointer_lbutton_state) {
 		event.surface_descriptor = input->pointer_input_surface;
 		event.event_type = DWL_EVENT_TYPE_TOUCH_MOTION;
-		event.params[0] = input->pointer_x;
-		event.params[1] = input->pointer_y;
+		event.params[0] = 0;
+		event.params[1] = input->pointer_x;
+		event.params[2] = input->pointer_y;
 		dwl_context_push_event(context, &event);
 	}
 }
@@ -426,8 +550,9 @@ static void pointer_button_handler(void *data, struct wl_pointer *wl_pointer,
 		event.surface_descriptor = input->pointer_input_surface;
 		event.event_type = (state != 0)?
 			DWL_EVENT_TYPE_TOUCH_DOWN:DWL_EVENT_TYPE_TOUCH_UP;
-		event.params[0] = input->pointer_x;
-		event.params[1] = input->pointer_y;
+		event.params[0] = 0;
+		event.params[1] = input->pointer_x;
+		event.params[2] = input->pointer_y;
 		dwl_context_push_event(context, &event);
 	}
 }
@@ -493,6 +618,7 @@ static void wl_seat_capabilities(void *data, struct wl_seat *wl_seat,
 	struct input *input = &context->input;
 	bool have_keyboard = capabilities & WL_SEAT_CAPABILITY_KEYBOARD;
 	bool have_pointer = capabilities & WL_SEAT_CAPABILITY_POINTER;
+	bool have_touch = capabilities & WL_SEAT_CAPABILITY_TOUCH;
 
 	if (have_keyboard && input->wl_keyboard == NULL) {
 		input->wl_keyboard = wl_seat_get_keyboard(wl_seat);
@@ -508,6 +634,14 @@ static void wl_seat_capabilities(void *data, struct wl_seat *wl_seat,
 	} else if (!have_pointer && input->wl_pointer != NULL) {
 		wl_pointer_release(input->wl_pointer);
 		input->wl_pointer = NULL;
+	}
+
+	if (have_touch && input->wl_touch == NULL) {
+		input->wl_touch = wl_seat_get_touch(wl_seat);
+		wl_touch_add_listener(input->wl_touch, &wl_touch_listener, context);
+	} else if (!have_touch && input->wl_touch != NULL) {
+		wl_touch_release(input->wl_touch);
+		input->wl_touch = NULL;
 	}
 }
 
