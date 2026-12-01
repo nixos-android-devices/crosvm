@@ -3018,8 +3018,6 @@ dependencies = [
 [[package]]
 name = "rutabaga_gfx"
 version = "0.1.90"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "70cb7d48fd9a6b612304826130dfa1d777f4c31a956d42f1a4045d24c7dd172f"
 dependencies = [
  "cfg-if",
  "libc",

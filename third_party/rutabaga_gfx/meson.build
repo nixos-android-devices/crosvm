@@ -1,0 +1,78 @@
+# Copyright 2025 Magma-GPU
+# SPDX-License-Identifier: MIT
+
+project(
+  'rutabaga_gfx',
+  ['rust', 'c'],
+  license : 'BSD-3-Clause AND MIT',
+  version: '0.1.90',
+  meson_version: '>=1.3.0',
+  default_options : [
+    'rust_std=2021',
+    'build.rust_std=2021',
+  ],
+)
+
+rust = import('rust')
+null_dep = dependency('', required : false)
+
+features = get_option('features')
+with_ffi = get_option('ffi')
+with_kumquat = get_option('kumquat')
+with_broccolini = get_option('broccolini')
+with_tests = get_option('build-tests')
+
+with_gbm = features.contains('gbm')
+with_gfxstream = features.contains('gfxstream')
+with_virgl_renderer = features.contains('virgl_renderer')
+
+rutabaga_args = []
+dep_rutabaga_gfx = []
+dep_link_args = []
+
+rust_global_args = [
+  '-Aclippy::collapsible_else_if',
+  '-Aclippy::needless_lifetimes',
+  '-Aclippy::question_mark',
+]
+
+if with_gbm
+  error('rutabaga_gfx does not work with upstream gbm yet')
+  dep_gbm = dependency('gbm', version: '>= 21.1.1')
+  rutabaga_args += ['--cfg', 'feature="gbm"']
+  dep_rutabaga_gfx += dep_gbm
+endif
+
+if with_gfxstream
+  dep_gfxstream = dependency('gfxstream_backend', version: '>= 0.1.2')
+  rutabaga_args += ['--cfg', 'feature="gfxstream"']
+  rutabaga_args += ['--cfg', 'gfxstream_unstable']
+  libdir_gfxstream = dep_gfxstream.get_variable('libdir')
+  if libdir_gfxstream != ''
+    dep_link_args += ['-L', libdir_gfxstream]
+  endif
+  dep_rutabaga_gfx += dep_gfxstream
+  dep_rutabaga_gfx += dependency('libc++', required: false)
+endif
+
+if with_virgl_renderer
+  dep_virgl = dependency('virglrenderer', version: '>= 1.0.0')
+  dep_link_args += ['-L', dep_virgl.get_variable('libdir')]
+  rutabaga_args += ['--cfg', 'feature="virgl_renderer"']
+  dep_rutabaga_gfx += dep_virgl
+endif
+
+subdir('third_party')
+subdir('src')
+
+if with_ffi
+  subdir('ffi')
+endif
+
+if with_kumquat
+  subdir('kumquat')
+endif
+
+if with_broccolini
+  subdir('broccolini')
+endif

@@ -690,5 +690,10 @@ uuid = { workspace = true }
 
 [patch.crates-io]
 audio_streams = { path = "common/audio_streams" }
+# DroidVM drm2kgsl: the vendored copy leaves get_drm_fd unset so virglrenderer probes the
+# render node itself (the fork's rutabaga did the same); the crates.io build returns a
+# get_drm_fd callback that answers -1, which the wingpu renderer treats as "no DRM device"
+# and never sets up the msm drm backend.
+rutabaga_gfx = { path = "third_party/rutabaga_gfx" }
 libcras = { path = "libcras_stub" } # ignored by ebuild
 minijail = { path = "third_party/minijail/rust/minijail" } # ignored by ebuild
