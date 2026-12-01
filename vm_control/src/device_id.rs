@@ -30,6 +30,8 @@ pub enum PlatformDeviceId {
     FwCfg = 23,
     SmcccTrng = 24,
     HvcDevicePowerManager = 25,
+    SbsaUart = 26,
+    PmReset = 27,
     Mock = 0xff,
 }
 
