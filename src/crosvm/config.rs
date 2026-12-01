@@ -178,6 +178,18 @@ pub struct NestedConfig {
 }
 
 /// Device tree overlay configuration.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, FromKeyValues)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+#[cfg(feature = "vnc")]
+pub struct VncConfig {
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub port: Option<u32>,
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize, FromKeyValues)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct DtboOption {
@@ -976,6 +988,8 @@ pub struct Config {
     #[serde(default)]
     pub virtio_device_modules: Vec<AnyVirtioDeviceModule>,
     pub virtio_input: Vec<InputDeviceOption>,
+    #[cfg(feature = "vnc")]
+    pub vnc_server: Option<VncConfig>,
     pub wayland_socket_paths: BTreeMap<String, PathBuf>,
     #[cfg(all(windows, feature = "gpu"))]
     pub window_procedure_thread_split_config: Option<WindowProcedureThreadSplitConfig>,
@@ -1189,6 +1203,8 @@ impl Default for Config {
             vhost_scmi_device: PathBuf::from(VHOST_SCMI_PATH),
             vhost_user: Vec::new(),
             vhost_user_connect_timeout_ms: None,
+            #[cfg(feature = "vnc")]
+            vnc_server: None,
             #[cfg(feature = "video-decoder")]
             video_dec: Vec::new(),
             #[cfg(feature = "video-encoder")]

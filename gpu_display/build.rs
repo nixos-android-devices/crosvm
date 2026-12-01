@@ -108,10 +108,32 @@ fn main() {
         return;
     }
 
+    if std::env::var("CARGO_FEATURE_VNC").is_ok() {
+        build_vnc();
+    }
+
     match std::env::var("CARGO_CFG_TARGET_OS").as_deref().unwrap() {
         "linux" | "android" => {
             build_wayland();
         }
         _ => {}
     }
+}
+
+fn build_vnc() {
+    // The VNC backend is a small C bridge over LibVNCServer. AOSP builds this
+    // through Android.bp; the cargo build needs an explicit cc invocation.
+    let lib = pkg_config::Config::new()
+        .probe("libvncserver")
+        .expect("missing libvncserver development files");
+    let mut build = cc::Build::new();
+    build.warnings(true);
+    build.warnings_into_errors(true);
+    build.include("src");
+    for path in lib.include_paths {
+        build.include(path);
+    }
+    build.file("src/vnc_server_bridge.c");
+    println!("cargo:rerun-if-changed=src/vnc_server_bridge.c");
+    build.compile("vnc_server_bridge");
 }

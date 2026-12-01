@@ -16,6 +16,7 @@ android_display = []
 # Android display backend on a non-Android target
 android_display_stub = []
 gfxstream_display = []
+vnc = []
 
 [dependencies]
 anyhow = { workspace = true }
