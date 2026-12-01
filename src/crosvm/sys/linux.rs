@@ -2158,6 +2158,28 @@ fn get_default_hypervisor() -> Option<HypervisorKind> {
 }
 
 pub fn run_config(cfg: Config) -> Result<ExitState> {
+    // Bridge `--pre-alloc` GPU pools to the environment the arch memory layout and the in-process
+    // renderer already read (NCTX_*). This has to happen before setup_vm_components: the pool
+    // regions are carved out in the layout, and the guest is told where they are through the
+    // device config built from that layout.
+    if let Some(pa) = &cfg.pre_alloc {
+        let mut set = |name: &str, value: Option<u64>| {
+            if let Some(v) = value {
+                std::env::set_var(name, v.to_string());
+            }
+        };
+        set("NCTX_GFX_POOL_MB", pa.gfx_host_mb);
+        set("NCTX_GFX_GUEST_POOL_MB", pa.gpu_guest_mb);
+        set("NCTX_GFX_GUEST_POOL_PREALLOC_MB", pa.gpu_guest_prealloc_mb);
+        set("NCTX_GFX_GUEST_POOL_STEP_MB", pa.gpu_guest_step_mb);
+        set(
+            "NCTX_GFX_GUEST_POOL_MAX_GRANTS",
+            pa.gpu_guest_max_grants.map(u64::from),
+        );
+        set("NCTX_DRM2KGSL_POOL_MB", pa.drm2kgsl_host_mb);
+        set("NCTX_VENUS_POOL_MB", pa.venus_host_mb);
+    }
+
     let components = setup_vm_components(&cfg)?;
 
     let hypervisor = cfg

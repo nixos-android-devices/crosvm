@@ -622,6 +622,31 @@ pub struct BatteryConfig {
     pub type_: BatteryType,
 }
 
+/// `--pre-alloc` GPU pools: host-owned regions SHARE'd to a protected guest before boot, so the
+/// renderer sub-allocates host-visible blobs from them instead of runtime-SHARE'ing each blob.
+/// Sizes are MiB. The values are bridged to `NCTX_*` environment variables before memory layout
+/// is computed: that is where both the arch layout (`aarch64::pool_specs`) and the in-process
+/// renderer already look.
+#[derive(Clone, Debug, Serialize, Deserialize, FromKeyValues)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct PreAllocConfig {
+    /// gfxstream host-visible pool size (MB).
+    pub gfx_host_mb: Option<u64>,
+    /// Guest-allocated GPU pool size (MB): the region the guest owns and its driver allocates
+    /// from, shared once at boot.
+    pub gpu_guest_mb: Option<u64>,
+    /// Bytes (MB) of the guest pool SHARE'd before boot; the rest stays unbacked until granted.
+    pub gpu_guest_prealloc_mb: Option<u64>,
+    /// Runtime grant granularity (MB) for the guest pool; 0 means the pool never grows.
+    pub gpu_guest_step_mb: Option<u64>,
+    /// Cap on simultaneous live grants for the guest pool.
+    pub gpu_guest_max_grants: Option<u32>,
+    /// drm2kgsl native-context arena size (MB).
+    pub drm2kgsl_host_mb: Option<u64>,
+    /// Venus host transport pool size (MB).
+    pub venus_host_mb: Option<u64>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, FromKeyValues)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct SimplefbConfig {
@@ -904,6 +929,8 @@ pub struct Config {
     pub pci_hotplug_slots: Option<u8>,
     pub per_vm_core_scheduling: bool,
     pub pflash_parameters: Option<PflashParameters>,
+    /// `--pre-alloc` GPU pool sizes.
+    pub pre_alloc: Option<PreAllocConfig>,
     pub prepare_lend_mthp: Option<LendMthpMode>,
     #[cfg(feature = "process-invariants")]
     pub process_invariants_data_handle: Option<u64>,
@@ -1073,6 +1100,7 @@ impl Default for Config {
             ffa: None,
             file_backed_mappings_mmio: Vec::new(),
             file_backed_mappings_ram: Vec::new(),
+            pre_alloc: None,
             prepare_lend_mthp: None,
             force_calibrated_tsc_leaf: false,
             force_disable_readonly_mem: false,

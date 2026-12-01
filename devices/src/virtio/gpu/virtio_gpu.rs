@@ -61,6 +61,7 @@ use vm_control::VmMemorySource;
 use vm_memory::udmabuf::UdmabufDriver;
 use vm_memory::udmabuf::UdmabufDriverTrait;
 use vm_memory::GuestAddress;
+use vm_memory::MemoryRegionPurpose;
 use vm_memory::GuestMemory;
 
 use super::protocol::virtio_gpu_rect;
@@ -71,6 +72,8 @@ use super::protocol::VirtioGpuResult;
 use super::protocol::VIRTIO_GPU_BLOB_FLAG_CREATE_GUEST_HANDLE;
 use super::protocol::VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE;
 use super::protocol::VIRTIO_GPU_BLOB_MEM_HOST3D;
+use super::protocol::VIRTIO_GPU_BLOB_MEM_HOST3D_GUEST;
+use super::protocol::VIRTIO_GPU_MAP_INFO_POOL;
 use super::VirtioScanoutBlobData;
 use crate::virtio::gpu::edid::DisplayInfo;
 use crate::virtio::gpu::edid::EdidBytes;
@@ -108,6 +111,9 @@ struct VirtioGpuResource {
     display_import: Map<u32, u32>,
     rutabaga_external_mapping: bool,
     guest_cpu_mappable: bool,
+    /// DroidVM guest pool: byte offset within the boot-SHARE'd `gpu_guest` pool when this blob's
+    /// guest-supplied pages live there. `None` for every ordinary blob.
+    pool_offset: Option<u32>,
 
     // Only saved for snapshotting, so that we can re-attach backing iovecs with the correct new
     // host addresses.
@@ -148,6 +154,7 @@ impl VirtioGpuResource {
             display_import: Map::new(),
             rutabaga_external_mapping: false,
             guest_cpu_mappable,
+            pool_offset: None,
             backing_iovecs,
         }
     }
@@ -1214,12 +1221,26 @@ impl VirtioGpu {
         let mut descriptor = None;
         let mut rutabaga_iovecs = None;
         let mut backing_iovecs = None;
+        // DroidVM guest pool: the guest driver allocates the blob out of the boot-SHARE'd pool
+        // and hands over the pages it owns. Those pages are already in the guest's stage-2, so
+        // RESOURCE_MAP_BLOB must not SHARE them again: it reports the pool offset instead (see
+        // resource_map_blob). Remember it here, while the addresses are in hand.
+        let mut pool_offset: Option<u32> = None;
 
         if resource_create_blob.blob_flags & VIRTIO_GPU_BLOB_FLAG_CREATE_GUEST_HANDLE != 0 {
             descriptor = match self.udmabuf_driver {
                 Some(ref driver) => Some(driver.create_udmabuf(mem, &vecs[..])?),
                 None => return Err(ErrUnspec),
+            };
+            // virglrenderer's HOST3D_GUEST path requires BOTH halves: the dma-buf the GPU is
+            // bound to and the iovecs that prove the guest supplies the pages. Without the
+            // iovecs it rejects the blob outright.
+            if resource_create_blob.blob_mem == VIRTIO_GPU_BLOB_MEM_HOST3D_GUEST {
+                rutabaga_iovecs = Some(
+                    sglist_to_rutabaga_iovecs(&vecs[..], mem).map_err(|_| ErrUnspec)?,
+                );
             }
+            pool_offset = Self::guest_pool_offset(mem, &vecs, resource_create_blob.size);
         } else if resource_create_blob.blob_mem != VIRTIO_GPU_BLOB_MEM_HOST3D {
             rutabaga_iovecs =
                 Some(sglist_to_rutabaga_iovecs(&vecs[..], mem).map_err(|_| ErrUnspec)?);
@@ -1242,7 +1263,7 @@ impl VirtioGpu {
 
         let guest_cpu_mappable =
             (resource_create_blob.blob_flags & VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE) != 0;
-        let resource = VirtioGpuResource::new(
+        let mut resource = VirtioGpuResource::new(
             resource_id,
             0,
             0,
@@ -1250,11 +1271,38 @@ impl VirtioGpu {
             guest_cpu_mappable,
             backing_iovecs,
         );
+        resource.pool_offset = pool_offset;
 
         // Rely on rutabaga to check for duplicate resource ids.
         self.resources.insert(resource_id, resource);
         Ok(self.result_from_query(resource_id))
     }
+
+/// If `vecs` describes a blob that lies wholly inside a boot-SHARE'd `gpu_guest` pool, the byte
+/// offset of the blob within that pool.
+fn guest_pool_offset(
+    mem: &GuestMemory,
+    vecs: &[(GuestAddress, usize)],
+    size: u64,
+) -> Option<u32> {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let &(first, _) = vecs.first()?;
+        let gpa = first.offset();
+        let end = gpa.checked_add(size)?;
+        let region = mem.regions().find(|region| {
+            region.options.purpose == MemoryRegionPurpose::GpuPoolGuest
+                && gpa >= region.guest_addr.offset()
+                && end <= region.guest_addr.offset() + region.size as u64
+        })?;
+        return (gpa - region.guest_addr.offset()).try_into().ok();
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let _ = (mem, vecs, size);
+        None
+    }
+}
 
     /// Uses the hypervisor to map the rutabaga blob resource.
     ///
@@ -1267,6 +1315,25 @@ impl VirtioGpu {
         resource_id: u32,
         offset: u64,
     ) -> anyhow::Result<GpuResponse> {
+        // DroidVM guest pool: the blob is already backed by guest pages that the boot-shared
+        // pool put in the guest's stage-2. Nothing is SHAREd here; the guest is told the byte
+        // offset within the pool it announced through the device config (DVMPOOL1).
+        if let Some(pool_offset) = self
+            .resources
+            .get(&resource_id)
+            .and_then(|resource| resource.pool_offset)
+        {
+            let map_info = self
+                .rutabaga
+                .map_info(resource_id)
+                .context("failed to retrieve the map info for the resource")
+                .context(ErrUnspec)?;
+            return Ok(OkMapInfo {
+                map_info: (map_info & RUTABAGA_MAP_CACHE_MASK) | VIRTIO_GPU_MAP_INFO_POOL,
+                pool_offset: Some(pool_offset),
+            });
+        }
+
         let resource = self
             .resources
             .get_mut(&resource_id)

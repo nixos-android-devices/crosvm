@@ -106,6 +106,11 @@ pub const VIRTIO_GPU_BLOB_FLAG_USE_CROSS_DEVICE: u32 = 0x0004;
 /* Create a OS-specific handle from guest memory (not upstreamed). */
 pub const VIRTIO_GPU_BLOB_FLAG_CREATE_GUEST_HANDLE: u32 = 0x0008;
 
+/// DroidVM: the map_info response marks a blob whose backing is already in the guest's stage-2
+/// because it lives in a boot-SHARE'd guest pool. The map_info's offset field then carries the
+/// byte offset within that pool, and the guest maps pool_base + offset instead of the shmem BAR.
+pub const VIRTIO_GPU_MAP_INFO_POOL: u32 = 1 << 31;
+
 pub const VIRTIO_GPU_SHM_ID_NONE: u8 = 0x0000;
 pub const VIRTIO_GPU_SHM_ID_HOST_VISIBLE: u8 = 0x0001;
 

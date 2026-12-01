@@ -100,6 +100,7 @@ use crate::crosvm::config::parse_serial_options;
 use crate::crosvm::config::parse_touch_device_option;
 use crate::crosvm::config::parse_virtio_console_port_options;
 use crate::crosvm::config::BatteryConfig;
+use crate::crosvm::config::PreAllocConfig;
 use crate::crosvm::config::CpuOptions;
 use crate::crosvm::config::DtboOption;
 use crate::crosvm::config::Executable;
@@ -1709,6 +1710,20 @@ pub struct RunCommand {
     ///       (default: "0 <current egid> 1")
     pub pmem_ext2: Vec<PmemExt2Option>,
 
+    #[argh(option, arg_name = "KEY=MB[,KEY=MB[,...]]")]
+    /// host-owned pre-allocated GPU pool sizes (MB), SHARE'd to a protected guest before boot so
+    /// the renderer sub-allocates host-visible / guest blobs from them instead of runtime-SHARE'ing
+    /// each blob. Bridged to the renderer as NCTX_* env before memory layout is computed.
+    /// Possible keys:
+    ///     gfx-host-mb=MB             - gfxstream host-visible pool
+    ///     gpu-guest-mb=MB            - guest-allocated GPU pool (the guest driver allocates from it)
+    ///     gpu-guest-prealloc-mb=MB   - how much of the guest pool is SHARE'd before boot
+    ///     gpu-guest-step-mb=MB       - runtime grant granularity; 0 = fixed pool
+    ///     gpu-guest-max-grants=N     - cap on simultaneous grants
+    ///     drm2kgsl-host-mb=MB        - drm2kgsl native-context arena
+    ///     venus-host-mb=MB           - venus host transport pool
+    pub pre_alloc: Option<PreAllocConfig>,
+
     #[argh(switch)]
     /// run mTHP preparation on lend regions (drop caches, enable mTHP,
     /// populate, MADV_COLLAPSE, mlock, chunked LEND).
@@ -1723,6 +1738,7 @@ pub struct RunCommand {
     /// split into <=256MB parcels ("chunked", for demand-paging kernels such
     /// as sm8750). Takes precedence over the deprecated `--prepare-lend-mthp`
     pub prepare_lend_mthp_mode: Option<LendMthpMode>,
+
 
     #[cfg(feature = "process-invariants")]
     #[argh(option, arg_name = "PATH")]
@@ -2607,6 +2623,7 @@ impl TryFrom<RunCommand> for super::config::Config {
         }
 
         cfg.hugepages = cmd.hugepages.unwrap_or_default();
+        cfg.pre_alloc = cmd.pre_alloc;
         // The new `--prepare-lend-mthp-mode` selects the LEND strategy. The old
         // boolean `--prepare-lend-mthp` switch is kept for backward
         // compatibility and maps to the previous behavior (chunked LEND).
