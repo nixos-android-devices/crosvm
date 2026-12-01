@@ -199,6 +199,8 @@ pub fn create_memory_node(fdt: &mut Fdt, guest_mem: &GuestMemory) -> Result<()> 
             MemoryRegionPurpose::ProtectedFirmwareRegion => true,
             MemoryRegionPurpose::ReservedMemory => true,
             #[cfg(target_arch = "aarch64")]
+            MemoryRegionPurpose::SharedFramebuffer => true,
+            #[cfg(target_arch = "aarch64")]
             MemoryRegionPurpose::StaticSwiotlbRegion => true,
         })
         .collect();

@@ -258,6 +258,8 @@ impl GunyahVm {
                     MemoryRegionPurpose::ProtectedFirmwareRegion => true,
                     MemoryRegionPurpose::ReservedMemory => true,
                     #[cfg(target_arch = "aarch64")]
+                    MemoryRegionPurpose::SharedFramebuffer => false,
+                    #[cfg(target_arch = "aarch64")]
                     MemoryRegionPurpose::StaticSwiotlbRegion => false,
                 }
             } else {

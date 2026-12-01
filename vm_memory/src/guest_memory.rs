@@ -12,6 +12,8 @@ use std::io::Write;
 use std::marker::Send;
 use std::marker::Sync;
 use std::result;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use anyhow::bail;
@@ -75,6 +77,8 @@ pub enum Error {
     MemoryRegionOverlap,
     #[error("memory region size {0} is too large")]
     MemoryRegionTooLarge(u128),
+    #[error("host access to lent memory region at {0} (purpose={1:?}) in protected VM")]
+    ProtectedMemoryAccess(GuestAddress, MemoryRegionPurpose),
     #[error("punch hole failed {0}")]
     PunchHole(#[source] base::Error),
     #[error("incomplete read of {completed} instead of {expected} bytes")]
@@ -142,6 +146,10 @@ pub enum MemoryRegionPurpose {
     /// guest.
     ReservedMemory,
 
+    /// Framebuffer memory shared between host and guest (not lent in protected VM mode).
+    #[cfg(target_arch = "aarch64")]
+    SharedFramebuffer,
+
     #[cfg(target_arch = "aarch64")]
     StaticSwiotlbRegion,
 }
@@ -178,6 +186,11 @@ pub struct MemoryRegionOptions {
     pub align: u64,
     /// Backing file params.
     pub file_backed: Option<FileBackedMappingParameters>,
+    /// When true, this region gets its own dedicated SharedMemory backing
+    /// instead of sharing the global guest memory memfd.  This is needed for
+    /// Gunyah protected VMs where mixing lend/share operations on the same
+    /// memfd causes conflicts.
+    pub isolate_backing: bool,
 }
 
 impl MemoryRegionOptions {
@@ -197,6 +210,11 @@ impl MemoryRegionOptions {
 
     pub fn file_backed(mut self, params: FileBackedMappingParameters) -> Self {
         self.file_backed = Some(params);
+        self
+    }
+
+    pub fn isolate_backing(mut self) -> Self {
+        self.isolate_backing = true;
         self
     }
 }
@@ -289,6 +307,9 @@ pub struct GuestMemory {
     regions: Arc<[MemoryRegion]>,
     locked: bool,
     use_punchhole_locked: bool,
+    /// When true, host access to lent (non-shared) memory regions is forbidden.
+    /// Set after memory is donated to a protected VM (e.g. Gunyah).
+    protected: Arc<AtomicBool>,
 }
 
 impl AsRawDescriptors for GuestMemory {
@@ -308,8 +329,9 @@ impl GuestMemory {
         let mut aligned_size = 0;
         let pg_size = pagesize();
         for range in ranges {
-            if range.2.file_backed.is_some() {
-                // Regions with a backing file don't use part of the `SharedMemory`.
+            if range.2.file_backed.is_some() || range.2.isolate_backing {
+                // Regions with a backing file or isolated backing don't use
+                // part of the global `SharedMemory`.
                 continue;
             }
             if range.1 % pg_size as u64 != 0 {
@@ -380,6 +402,25 @@ impl GuestMemory {
                     obj_offset: file_backed.offset,
                     options: range.2.clone(),
                 });
+            } else if range.2.isolate_backing {
+                // Create a dedicated SharedMemory for this region so its
+                // backing fd is separate from the global guest memory memfd.
+                let iso_shm = SharedMemory::new("crosvm_isolated", range.1)
+                    .map_err(Error::MemoryCreationFailed)?;
+                let iso_shm = Arc::new(iso_shm);
+                let mapping = MemoryMappingBuilder::new(size)
+                    .from_shared_memory(iso_shm.as_ref())
+                    .offset(0)
+                    .align(range.2.align)
+                    .build()
+                    .map_err(Error::MemoryMappingFailed)?;
+                regions.push(MemoryRegion {
+                    mapping,
+                    guest_base: range.0,
+                    shared_obj: BackingObject::Shm(iso_shm),
+                    obj_offset: 0,
+                    options: range.2.clone(),
+                });
             } else {
                 let mapping = MemoryMappingBuilder::new(size)
                     .from_shared_memory(shm.as_ref())
@@ -402,6 +443,7 @@ impl GuestMemory {
             regions: Arc::from(regions),
             locked: false,
             use_punchhole_locked: false,
+            protected: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -444,6 +486,7 @@ impl GuestMemory {
             regions: Arc::from(regions),
             locked: false,
             use_punchhole_locked: false,
+            protected: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -455,6 +498,33 @@ impl GuestMemory {
     // Whether `MemoryPolicy::USE_PUNCHHOLE_LOCKED` was set.
     pub fn use_punchhole_locked(&self) -> bool {
         self.use_punchhole_locked
+    }
+
+    /// Mark this GuestMemory as belonging to a protected VM. After this call,
+    /// any host-side access to a region whose purpose is not
+    /// `SharedFramebuffer` or `StaticSwiotlbRegion` will return
+    /// `Error::ProtectedMemoryAccess` instead of risking a SIGBUS.
+    pub fn set_protected(&self) {
+        self.protected.store(true, Ordering::Release);
+    }
+
+    /// Check whether `guest_addr` falls in a host-accessible region.
+    fn check_host_access(&self, guest_addr: GuestAddress) -> Result<()> {
+        if !self.protected.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let region = self
+            .regions
+            .iter()
+            .find(|r| r.contains(guest_addr))
+            .ok_or(Error::InvalidGuestAddress(guest_addr))?;
+        match region.options.purpose {
+            #[cfg(target_arch = "aarch64")]
+            MemoryRegionPurpose::SharedFramebuffer => Ok(()),
+            #[cfg(target_arch = "aarch64")]
+            MemoryRegionPurpose::StaticSwiotlbRegion => Ok(()),
+            other => Err(Error::ProtectedMemoryAccess(guest_addr, other)),
+        }
     }
 
     /// Returns the end address of memory.

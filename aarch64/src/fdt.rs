@@ -61,6 +61,7 @@ use crate::AARCH64_VMWDT_IRQ;
 const PHANDLE_GIC: u32 = 1;
 const PHANDLE_GIC_ITS: u32 = 3;
 const PHANDLE_RESTRICTED_DMA_POOL: u32 = 2;
+const PHANDLE_SIMPLEFB_RESERVED: u32 = 4;
 
 // CPUs are assigned phandles starting with this number.
 const PHANDLE_CPU0: u32 = 0x100;
@@ -625,6 +626,34 @@ fn create_battery_node(fdt: &mut Fdt, mmio_base: u64, irq: u32) -> Result<()> {
     Ok(())
 }
 
+/// Configuration for the simple framebuffer device tree node.
+pub struct SimplefbDtConfig {
+    pub addr: u64,
+    pub size: u64,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub format: String,
+}
+
+/// Creates a device tree node for a simple framebuffer (simplefb).
+fn create_simplefb_node(fdt: &mut Fdt, cfg: &SimplefbDtConfig, has_resv: bool) -> Result<()> {
+    let node_name = format!("framebuffer@{:x}", cfg.addr);
+    let reg = [cfg.addr, cfg.size];
+    let fb_node = fdt.root_mut().subnode_mut(&node_name)?;
+    fb_node.set_prop("compatible", "simple-framebuffer")?;
+    fb_node.set_prop("reg", &reg)?;
+    fb_node.set_prop("width", cfg.width)?;
+    fb_node.set_prop("height", cfg.height)?;
+    fb_node.set_prop("stride", cfg.stride)?;
+    fb_node.set_prop("format", cfg.format.as_str())?;
+    fb_node.set_prop("status", "okay")?;
+    if has_resv {
+        fb_node.set_prop("memory-region", PHANDLE_SIMPLEFB_RESERVED)?;
+    }
+    Ok(())
+}
+
 fn create_vmwdt_node(fdt: &mut Fdt, vmwdt_cfg: VmWdtConfig, num_vcpus: u32) -> Result<()> {
     let vmwdt_name = format!("vmwdt@{:x}", vmwdt_cfg.base);
     let reg = [vmwdt_cfg.base, vmwdt_cfg.size];
@@ -706,6 +735,7 @@ pub fn create_fdt(
     swiotlb: Option<(Option<GuestAddress>, u64)>,
     bat_mmio_base_and_irq: Option<(u64, u32)>,
     vmwdt_cfg: VmWdtConfig,
+    simplefb_cfg: Option<SimplefbDtConfig>,
     dump_device_tree_blob: Option<PathBuf>,
     vm_generator: &impl Fn(&mut Fdt, &BTreeMap<&str, u32>) -> cros_fdt::Result<()>,
     device_tree_overlays: Vec<DtbOverlay>,
@@ -749,7 +779,6 @@ pub fn create_fdt(
     )?;
     create_config_node(&mut fdt, kernel_region)?;
     create_memory_node(&mut fdt, guest_mem)?;
-
     let dma_pool_phandle = if let Some((swiotlb_addr, swiotlb_size)) = swiotlb {
         // Some guests require this to be at least as big as their page size. Since we don't detect
         // the guest page size right now, set it to 64k as a catch all. Note that the size is
@@ -775,6 +804,20 @@ pub fn create_fdt(
     } else {
         None
     };
+
+    if let Some(sfb) = simplefb_cfg.as_ref() {
+        if sfb.addr >= crate::AARCH64_PHYS_MEM_START {
+            reserved_memory_regions.push(ReservedMemoryRegion {
+                name: "simplefb_reserved",
+                address: Some(GuestAddress(sfb.addr)),
+                size: sfb.size,
+                phandle: Some(PHANDLE_SIMPLEFB_RESERVED),
+                compatible: None,
+                alignment: None,
+                no_map: true,
+            });
+        }
+    }
 
     create_reserved_memory_node(&mut fdt, &reserved_memory_regions)?;
 
@@ -812,6 +855,10 @@ pub fn create_fdt(
     create_rtc_node(&mut fdt)?;
     if let Some((bat_mmio_base, bat_irq)) = bat_mmio_base_and_irq {
         create_battery_node(&mut fdt, bat_mmio_base, bat_irq)?;
+    }
+    if let Some(ref sfb_cfg) = simplefb_cfg {
+        let has_resv = sfb_cfg.addr >= crate::AARCH64_PHYS_MEM_START;
+        create_simplefb_node(&mut fdt, sfb_cfg, has_resv)?;
     }
     create_vmwdt_node(&mut fdt, vmwdt_cfg, num_vcpus)?;
     create_kvm_cpufreq_node(&mut fdt)?;
