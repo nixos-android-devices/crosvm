@@ -222,7 +222,7 @@ impl VirtioDeviceBuilder for DiskConfig<'_> {
                 disk_image,
                 disk,
                 self.device_tube,
-                None,
+                disk.queue_size,
                 None,
             )
             .context("failed to create block device")?,
