@@ -733,6 +733,7 @@ pub fn create_fdt(
     use_pmu: bool,
     psci_version: PsciVersion,
     swiotlb: Option<(Option<GuestAddress>, u64)>,
+    shim_handoff_resv: Option<(u64, u64)>,
     bat_mmio_base_and_irq: Option<(u64, u32)>,
     vmwdt_cfg: VmWdtConfig,
     simplefb_cfg: Option<SimplefbDtConfig>,
@@ -817,6 +818,25 @@ pub fn create_fdt(
                 no_map: true,
             });
         }
+    }
+
+    // The shim's handoff page. It is a SHARE'd region like the pools, and it needs a
+    // /reserved-memory node for the same reason they do: the resource manager blesses a memparcel
+    // by finding a child whose `reg` matches it, and refuses to start a VM handed a parcel no
+    // node accounts for (measured on sm8650 / android14-6.1: without it GH_VM_START answers
+    // NORESOURCE). The guest ignores it: its compatible is a vendor string no Linux handler
+    // claims, and `no-map` keeps it out of the linear map. The shim does not read it either --
+    // crosvm patches the address straight into the shim's header.
+    if let Some((gpa, size)) = shim_handoff_resv {
+        reserved_memory_regions.push(ReservedMemoryRegion {
+            name: "shim_handoff",
+            address: Some(GuestAddress(gpa)),
+            size,
+            phandle: None,
+            compatible: Some("droidvm,shim-handoff"),
+            alignment: None,
+            no_map: true,
+        });
     }
 
     create_reserved_memory_node(&mut fdt, &reserved_memory_regions)?;

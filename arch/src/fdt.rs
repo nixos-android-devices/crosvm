@@ -202,6 +202,15 @@ pub fn create_memory_node(fdt: &mut Fdt, guest_mem: &GuestMemory) -> Result<()> 
             MemoryRegionPurpose::SharedFramebuffer => true,
             #[cfg(target_arch = "aarch64")]
             MemoryRegionPurpose::StaticSwiotlbRegion => true,
+            // The window of a pseudo-unprotected VM is left out for one more reason than the
+            // others: nothing has been handed to the hypervisor for it yet, and the guest is not
+            // told it exists until the shim has accepted the parcel and pointed `/memory` there
+            // itself. The handoff page is not guest RAM either -- it is the one place the host
+            // can still write once the boot region is lent.
+            #[cfg(target_arch = "aarch64")]
+            MemoryRegionPurpose::SharedGuestRam => false,
+            #[cfg(target_arch = "aarch64")]
+            MemoryRegionPurpose::ShimHandoff => false,
         })
         .collect();
     regions.sort_by(|a, b| a.guest_addr.cmp(&b.guest_addr));
