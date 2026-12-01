@@ -27,7 +27,10 @@
 pub const SHIM_HEADER_MAGIC: u64 = 0x4d53_4856_554d_5644;
 /// "MVSHANDO", little-endian.
 pub const SHIM_HANDOFF_MAGIC: u64 = 0x4f44_4e41_4853_564d;
-pub const SHIM_ABI_VERSION: u32 = 1;
+/// Bumped when the handoff layout changes. The shim carries the version it was built with and
+/// the host refuses one that does not match, because a field written at the wrong offset is a VM
+/// that starts and then misbehaves with no explanation.
+pub const SHIM_ABI_VERSION: u32 = 2;
 
 /// The most parcels one window may be shared as. A window is one parcel unless something forces
 /// it to be split, so this is headroom rather than a target: every parcel costs one of the 1024
@@ -91,6 +94,13 @@ pub struct ShimHandoff {
     /// than guessed at.
     pub error: u64,
     pub exec_probe: u64,
+    /// The resource manager message queue's capability ids, read out of the
+    /// "gunyah-resource-manager" node before the window is accepted. The shim needs them to accept
+    /// at all, but they are published to the host for a guest that has no device tree of its own:
+    /// the Windows virtio-gunyah-accept driver reads them from the device config space and issues
+    /// the same raw HVC. Zero means the node was not found.
+    pub rm_tx_capid: u64,
+    pub rm_rx_capid: u64,
     /// One line of plain text for the host to log. A boot that fails here has no console of its
     /// own, so this is the only thing that can say why.
     pub msg: [u8; 256],
@@ -113,6 +123,8 @@ impl Default for ShimHandoff {
             status: 0,
             error: 0,
             exec_probe: 0,
+            rm_tx_capid: 0,
+            rm_rx_capid: 0,
             msg: [0u8; 256],
         }
     }

@@ -247,6 +247,16 @@ pub extern "C" fn shim_main(dtb: *mut u8) -> u64 {
         let reg = tree.prop_bytes(at, 16).unwrap_or(&[]);
         let tx = fdt::be64(&reg[0..8]).unwrap_or(0);
         let rx = fdt::be64(&reg[8..16]).unwrap_or(0);
+
+        // Publish both capability ids to the host before any accept waits on them. The host has
+        // no device tree; a guest that has one of its own (Linux) calls the same two calls
+        // directly, but a guest with no way to read this tree after the shim -- Windows, through
+        // the virtio-gunyah-accept driver -- is told them through the device config space
+        // instead, and the host fills that in from here.
+        h.rm_tx_capid = tx;
+        h.rm_rx_capid = rx;
+        handoff_sync();
+
         let mut rm = rm::Rm::new(tx, rx);
         uart_str("SHIM: queue had ");
         uart_hex(rm.drain() as u64);

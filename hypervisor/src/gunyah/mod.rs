@@ -986,6 +986,9 @@ impl GunyahVm {
             if !self.hv_cfg.protection_type.shares_guest_ram() {
                 return Ok(());
             }
+            // A new VM's shim is the only source of these; nothing it does not publish may be
+            // served to the guest from a previous boot in this process.
+            crate::reset_shim_rm_capids();
             let mem = self.guest_mem.clone();
             let window = mem
                 .regions()
@@ -1150,10 +1153,28 @@ fn watch_shim(mem: GuestMemory, handoff: GuestAddress) {
             let probe_at =
                 handoff.unchecked_add(core::mem::offset_of!(abi::ShimHandoff, exec_probe) as u64);
             let msg_at = handoff.unchecked_add(core::mem::offset_of!(abi::ShimHandoff, msg) as u64);
+            let rm_tx_at =
+                handoff.unchecked_add(core::mem::offset_of!(abi::ShimHandoff, rm_tx_capid) as u64);
+            let rm_rx_at =
+                handoff.unchecked_add(core::mem::offset_of!(abi::ShimHandoff, rm_rx_capid) as u64);
             let mut last = 0u64;
+            let mut capids_published = false;
             // Ten seconds is far longer than the shim's own timeouts; past that it is not slow,
             // it is not running, and the thread has nothing left to add.
             for _ in 0..1000 {
+                // The ids are written before the shim's first accept, and the wait for the accept
+                // is where the status becomes interesting, so there is no ordering to enforce
+                // here beyond taking the pair when both halves are non-zero: they start zeroed,
+                // and neither is ever legitimately zero for a real message queue.
+                if !capids_published {
+                    let tx: u64 = mem.read_obj_from_addr(rm_tx_at).unwrap_or(0);
+                    let rx: u64 = mem.read_obj_from_addr(rm_rx_at).unwrap_or(0);
+                    if tx != 0 && rx != 0 {
+                        crate::publish_shim_rm_capids(tx, rx);
+                        base::info!("GH-SHIM: RM msgq capids tx={} rx={}", tx, rx);
+                        capids_published = true;
+                    }
+                }
                 // Volatile: this is a poll of memory another CPU is writing, and the read has to
                 // happen every time round rather than once.
                 let status: u64 = mem.read_obj_from_addr_volatile(status_at).unwrap_or(0);

@@ -55,6 +55,23 @@ const COMP_WIRE_LEN: usize = 8;
 /// requestq + completionq.
 const QUEUE_SIZES: &[u16] = &[QUEUE_SIZE; 2];
 
+// Device config space: the resource-manager message-queue capability ids the guest's own accept
+// module needs. A guest with a device tree reads them from its "gunyah-resource-manager" node;
+// this is for one without (Windows), whose driver cannot reach that node after the boot shim has
+// run. The ids come from the shim's handoff page through the hypervisor, see
+// `hypervisor::shim_rm_capids`.
+//
+// struct virtio_gunyah_accept_config, little-endian:
+//   0  u32 magic "GHAC"
+//   4  u32 version
+//   8  u64 tx_capid
+//  16  u64 rx_capid
+//  24  u32 ready (1 once both ids are valid)
+//  28  u32 reserved
+const CONFIG_WIRE_LEN: usize = 32;
+const CONFIG_MAGIC: u32 = u32::from_le_bytes(*b"GHAC");
+const CONFIG_VERSION: u32 = 1;
+
 struct Worker {
     req_queue: Queue,
     comp_queue: Queue,
@@ -234,6 +251,23 @@ impl VirtioDevice for GunyahAccept {
 
     fn features(&self) -> u64 {
         self.virtio_features
+    }
+
+    fn read_config(&self, offset: u64, data: &mut [u8]) {
+        let (tx, rx) = hypervisor::shim_rm_capids().unwrap_or((0, 0));
+        let mut cfg = [0u8; CONFIG_WIRE_LEN];
+        cfg[0..4].copy_from_slice(&CONFIG_MAGIC.to_le_bytes());
+        cfg[4..8].copy_from_slice(&CONFIG_VERSION.to_le_bytes());
+        cfg[8..16].copy_from_slice(&tx.to_le_bytes());
+        cfg[16..24].copy_from_slice(&rx.to_le_bytes());
+        cfg[24..28].copy_from_slice(&u32::from(tx != 0 && rx != 0).to_le_bytes());
+        // The guest reads the space in whatever sized pieces it likes; serve the part it asked
+        // for, and let it re-read if the ids were still being published underneath it.
+        let start = offset as usize;
+        if start < cfg.len() {
+            let n = data.len().min(cfg.len() - start);
+            data[..n].copy_from_slice(&cfg[start..start + n]);
+        }
     }
 
     fn activate(

@@ -158,6 +158,47 @@ pub use VmRiscv64 as VmArch;
 #[cfg(target_arch = "x86_64")]
 pub use VmX86_64 as VmArch;
 
+/// Capability ids of the resource manager message queue in the guest, as discovered by the
+/// pseudo-unprotected boot shim.
+///
+/// The shim is the only component that sees the resource manager's device-tree node: it parses
+/// the tree before the MMU is on, accepts the boot window with those two ids, and jumps to the
+/// payload, after which nothing in the VM can read the tree again unless it is another kernel.
+/// Linux gets the ids from the same node itself; a guest with no device tree (Windows) cannot,
+/// and a runtime parcel still has to be accepted by the guest long after the shim is gone. The
+/// shim publishes the ids through the handoff page, the shim watcher copies them here, and the
+/// virtio-gunyah-accept device serves them in its config space.
+mod shim_rm_capids {
+    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::Ordering;
+
+    static TX: AtomicU64 = AtomicU64::new(0);
+    static RX: AtomicU64 = AtomicU64::new(0);
+
+    /// Records the ids the shim found. Zero means "not found"; the pair is only valid together.
+    pub fn publish(tx: u64, rx: u64) {
+        TX.store(tx, Ordering::Release);
+        RX.store(rx, Ordering::Release);
+    }
+
+    /// The ids, or `None` until the shim has published them.
+    pub fn get() -> Option<(u64, u64)> {
+        let tx = TX.load(Ordering::Acquire);
+        let rx = RX.load(Ordering::Acquire);
+        (tx != 0 && rx != 0).then_some((tx, rx))
+    }
+
+    /// Forgets the ids, so a VM cannot inherit them from an earlier one in the same process.
+    pub fn reset() {
+        TX.store(0, Ordering::Release);
+        RX.store(0, Ordering::Release);
+    }
+}
+
+pub use shim_rm_capids::get as shim_rm_capids;
+pub use shim_rm_capids::publish as publish_shim_rm_capids;
+pub use shim_rm_capids::reset as reset_shim_rm_capids;
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum HypervisorKind {
     Geniezone,
