@@ -919,13 +919,49 @@ impl RutabagaComponent for VirglRenderer {
         resource_id: u32,
         resource_create_blob: ResourceCreateBlob,
         mut iovec_opt: Option<Vec<RutabagaIovec>>,
-        _handle_opt: Option<RutabagaHandle>,
+        handle_opt: Option<RutabagaHandle>,
     ) -> RutabagaResult<RutabagaResource> {
         let mut iovec_ptr = null_mut();
         let mut num_iovecs = 0;
         if let Some(ref mut iovecs) = iovec_opt {
             iovec_ptr = iovecs.as_mut_ptr();
             num_iovecs = iovecs.len();
+        }
+
+        // GUEST-ALLOC: the VMM built a dma-buf from the blob's guest iovecs and
+        // handed it over with the create.  virglrenderer's create_blob has
+        // nowhere to put it, but the DRM backends consume it inside get_blob()
+        // to bind the guest's pages.  Park it on the context first.  -ENOTSUP
+        // means this renderer does not implement guest-allocated blobs, in
+        // which case create_blob below behaves exactly as before.
+        if let Some(mesa_handle) = handle_opt.as_ref().and_then(|h| h.as_mesa_handle()) {
+            if mesa_handle.handle_type == MAGMA_GPU_HANDLE_TYPE_MEM_DMABUF {
+                // Hand over a DUP: virgl_renderer_resource_set_guest_blob_fd
+                // takes ownership and `handle_opt` closes the original.
+                let dup_fd = mesa_handle
+                    .os_handle
+                    .try_clone()
+                    .map_err(MagmaGpuError::IoError)?
+                    .into_raw_descriptor();
+                // SAFETY: dup_fd is a fresh descriptor this call gives away.
+                let ret = unsafe {
+                    virgl_renderer_resource_set_guest_blob_fd(
+                        ctx_id,
+                        resource_create_blob.blob_id,
+                        dup_fd,
+                    )
+                };
+                if ret != 0 {
+                    // SAFETY: ownership only transfers on success.
+                    unsafe { libc::close(dup_fd) };
+                    if ret != -(libc::ENOTSUP as i32) {
+                        warn!(
+                            "set_guest_blob_fd(ctx={} blob_id={}) failed: {}",
+                            ctx_id, resource_create_blob.blob_id, ret
+                        );
+                    }
+                }
+            }
         }
 
         let resource_create_args = virgl_renderer_resource_create_blob_args {

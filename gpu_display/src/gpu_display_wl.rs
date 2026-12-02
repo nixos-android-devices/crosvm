@@ -345,6 +345,10 @@ impl DisplayT for DisplayWl {
                     virtio_input_event::multitouch_tracking_id(tracking_id),
                     virtio_input_event::multitouch_absolute_x(x),
                     virtio_input_event::multitouch_absolute_y(y),
+                    // The Windows vioinput HID descriptor is built around the
+                    // single-touch axes; send them alongside the MT report.
+                    virtio_input_event::absolute_x(x),
+                    virtio_input_event::absolute_y(y),
                     virtio_input_event::touch(true),
                 ];
                 Some(GpuDisplayEvents {
@@ -365,6 +369,8 @@ impl DisplayT for DisplayWl {
                     virtio_input_event::multitouch_slot(id as i32),
                     virtio_input_event::multitouch_absolute_x(x),
                     virtio_input_event::multitouch_absolute_y(y),
+                    virtio_input_event::absolute_x(x),
+                    virtio_input_event::absolute_y(y),
                     virtio_input_event::touch(true),
                 ];
                 Some(GpuDisplayEvents {
