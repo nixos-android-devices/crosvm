@@ -1951,6 +1951,12 @@ impl VirtioDevice for Gpu {
     }
 
     fn features(&self) -> u64 {
+        base::info!(
+            "GPU features: udmabuf={} capset_mask={:#x} pool={}",
+            self.udmabuf,
+            self.capset_mask,
+            droidvm_boot_pool().is_some()
+        );
         let mut virtio_gpu_features = 1 << VIRTIO_GPU_F_EDID | 1 << VIRTIO_GPU_F_RESOURCE_BLOB;
 
         // If a non-2D component is specified, enable 3D features.  It is possible to run display

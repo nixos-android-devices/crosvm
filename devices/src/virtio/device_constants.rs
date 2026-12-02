@@ -128,7 +128,10 @@ pub mod gpu {
     //
     // Also, see the following link for the virtio proposal and a link to kernel driver patches:
     // https://lore.kernel.org/virtio-comment/20260903021442.423274-1-val@invisiblethingslab.com/T/
-    pub const VIRTIO_GPU_F_CREATE_GUEST_HANDLE: u32 = 16;
+    // The Windows KMD's virtio-drivers crate defines CREATE_GUEST_HANDLE as
+    // 1 << 6 (matching the DroidVM fork). Upstream crosvm selected 16, which
+    // the guest never acks, so the guest-alloc path silently never engages.
+    pub const VIRTIO_GPU_F_CREATE_GUEST_HANDLE: u32 = 6;
 
     pub const VIRTIO_GPU_SHM_ID_HOST_VISIBLE: u8 = 0x0001;
 
