@@ -14,11 +14,22 @@ fn gbm() -> PkgConfigResult<()> {
 }
 
 fn virglrenderer() -> PkgConfigResult<()> {
-    let lib = pkg_config::Config::new()
-        .atleast_version("1.3.0")
-        .probe("virglrenderer")?;
+    // DroidVM: the wingpu virglrenderer fork is based on 0.10.4 and does not export
+    // virgl_renderer_resource_map_fixed (a 1.x API). Probe without the 1.3 floor and only
+    // compile the fixed-address map path on 1.x; crosvm never calls map_placed, so the older
+    // fork reports it as unsupported instead of failing to link.
+    let lib = pkg_config::Config::new().probe("virglrenderer")?;
     if lib.defines.contains_key("VIRGL_RENDERER_UNSTABLE_APIS") {
         println!("cargo:rustc-cfg=virgl_renderer_unstable");
+    }
+    if lib
+        .version
+        .split('.')
+        .next()
+        .and_then(|major| major.parse::<u32>().ok())
+        .is_some_and(|major| major >= 1)
+    {
+        println!("cargo:rustc-cfg=virgl_renderer_map_fixed");
     }
     Ok(())
 }
@@ -88,6 +99,7 @@ fn gfxstream() -> PkgConfigResult<()> {
 
 fn main() -> PkgConfigResult<()> {
     println!("cargo:rustc-check-cfg=cfg(gfxstream_unstable)");
+    println!("cargo:rustc-check-cfg=cfg(virgl_renderer_map_fixed)");
     println!("cargo:rustc-check-cfg=cfg(virgl_renderer_unstable)");
 
     // Skip installing dependencies when generating documents.

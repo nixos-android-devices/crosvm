@@ -1000,20 +1000,31 @@ impl RutabagaComponent for VirglRenderer {
     }
 
     fn map_placed(&self, resource_id: u32, addr: u64) -> RutabagaResult<()> {
-        if addr != 0 {
-            // SAFETY:
-            // Safe because virglrenderer is initialized and addr is a valid pointer provided
-            // by the caller.
-            let ret = unsafe {
-                virgl_renderer_resource_map_fixed(resource_id, addr as *mut libc::c_void)
-            };
-            if ret != 0 {
-                return Err(RutabagaError::MappingFailed(ret));
-            }
-            Ok(())
-        } else {
-            // virgl_renderer_resource_map_fixed requires a fixed address
+        #[cfg(not(virgl_renderer_map_fixed))]
+        {
+            // DroidVM: the wingpu virglrenderer (0.10.4 basis) predates the 1.x
+            // fixed-address map API. crosvm never calls map_placed, so report it unsupported
+            // instead of failing to link against that fork.
+            let _ = (resource_id, addr);
             Err(MagmaGpuError::Unsupported.into())
+        }
+        #[cfg(virgl_renderer_map_fixed)]
+        {
+            if addr != 0 {
+                // SAFETY:
+                // Safe because virglrenderer is initialized and addr is a valid pointer provided
+                // by the caller.
+                let ret = unsafe {
+                    virgl_renderer_resource_map_fixed(resource_id, addr as *mut libc::c_void)
+                };
+                if ret != 0 {
+                    return Err(RutabagaError::MappingFailed(ret));
+                }
+                Ok(())
+            } else {
+                // virgl_renderer_resource_map_fixed requires a fixed address
+                Err(MagmaGpuError::Unsupported.into())
+            }
         }
     }
 
