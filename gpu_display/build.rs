@@ -93,6 +93,7 @@ fn build_wayland() {
         "linux-dmabuf-unstable-v1",
         "xdg-shell",
         "viewporter",
+        "keyboard-shortcuts-inhibit-unstable-v1",
         "virtio-gpu-metadata-v1",
     ] {
         build.file(compile_protocol(protocol, &out_dir));

@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include "aura-shell.h"
+#include "keyboard-shortcuts-inhibit-unstable-v1.h"
 #include "linux-dmabuf-unstable-v1.h"
 #include "viewporter.h"
 #include "xdg-shell.h"
@@ -74,6 +75,7 @@ struct interfaces {
 	struct zwp_linux_dmabuf_v1 *linux_dmabuf;
 	struct xdg_wm_base *xdg_wm_base;
 	struct wp_viewporter *viewporter; // optional
+	struct zwp_keyboard_shortcuts_inhibit_manager_v1 *keyboard_shortcuts_inhibit; // optional
 	struct wp_virtio_gpu_metadata_v1 *virtio_gpu_metadata; // optional
 };
 
@@ -140,6 +142,7 @@ struct dwl_surface {
 	struct xdg_toplevel *xdg_toplevel;
 	struct wp_viewport *viewport;
 	struct wp_virtio_gpu_surface_metadata_v1 *virtio_gpu_surface_metadata;
+	struct zwp_keyboard_shortcuts_inhibitor_v1 *shortcuts_inhibitor; // optional
 	struct wl_subsurface *subsurface;
 	uint32_t width;
 	uint32_t height;
@@ -783,6 +786,26 @@ static const struct zwp_linux_dmabuf_v1_listener dmabuf_listener = {
 	.modifier = dmabuf_modifier,
 };
 
+static void shortcuts_inhibitor_active(
+	void *data, struct zwp_keyboard_shortcuts_inhibitor_v1 *inhibitor)
+{
+	(void)data;
+	(void)inhibitor;
+}
+
+static void shortcuts_inhibitor_inactive(
+	void *data, struct zwp_keyboard_shortcuts_inhibitor_v1 *inhibitor)
+{
+	(void)data;
+	(void)inhibitor;
+}
+
+static const struct zwp_keyboard_shortcuts_inhibitor_v1_listener
+	shortcuts_inhibitor_listener = {
+		.active = shortcuts_inhibitor_active,
+		.inactive = shortcuts_inhibitor_inactive,
+};
+
 static void registry_global(void *data, struct wl_registry *registry,
 			    uint32_t id, const char *interface,
 			    uint32_t version)
@@ -830,6 +853,12 @@ static void registry_global(void *data, struct wl_registry *registry,
 		ifaces->virtio_gpu_metadata =
 			(struct wp_virtio_gpu_metadata_v1 *)wl_registry_bind(
 			registry, id, &wp_virtio_gpu_metadata_v1_interface, 1);
+	} else if (strcmp(interface,
+			  zwp_keyboard_shortcuts_inhibit_manager_v1_interface.name) == 0) {
+		ifaces->keyboard_shortcuts_inhibit =
+			(struct zwp_keyboard_shortcuts_inhibit_manager_v1 *)wl_registry_bind(
+			    registry, id,
+			    &zwp_keyboard_shortcuts_inhibit_manager_v1_interface, 1);
 	}
 }
 
@@ -1324,6 +1353,20 @@ struct dwl_surface *dwl_context_surface_new(struct dwl_context *self,
 		}
 
 		// signal that the surface is ready to be configured
+		if (self->ifaces.keyboard_shortcuts_inhibit) {
+			disp_surface->shortcuts_inhibitor =
+				zwp_keyboard_shortcuts_inhibit_manager_v1_inhibit_shortcuts(
+					self->ifaces.keyboard_shortcuts_inhibit,
+					disp_surface->wl_surface, self->ifaces.seat);
+			if (!disp_surface->shortcuts_inhibitor) {
+				self->error_callback("failed to inhibit keyboard shortcuts");
+				goto fail;
+			}
+			zwp_keyboard_shortcuts_inhibitor_v1_add_listener(
+				disp_surface->shortcuts_inhibitor,
+				&shortcuts_inhibitor_listener, NULL);
+		}
+
 		wl_surface_commit(disp_surface->wl_surface);
 
 		// wait for the surface to be configured
@@ -1398,6 +1441,9 @@ struct dwl_surface *dwl_context_surface_new(struct dwl_context *self,
 
 	return disp_surface;
 fail:
+	if (disp_surface->shortcuts_inhibitor)
+		zwp_keyboard_shortcuts_inhibitor_v1_destroy(
+			disp_surface->shortcuts_inhibitor);
 	if (disp_surface->virtio_gpu_surface_metadata)
 		wp_virtio_gpu_surface_metadata_v1_destroy(
 			disp_surface->virtio_gpu_surface_metadata);
@@ -1427,6 +1473,9 @@ void dwl_surface_destroy(struct dwl_surface **self)
 	size_t i;
 
 	dwl_context_remove_surface((*self)->context, (*self)->surface_id);
+	if ((*self)->shortcuts_inhibitor)
+		zwp_keyboard_shortcuts_inhibitor_v1_destroy(
+			(*self)->shortcuts_inhibitor);
 	if ((*self)->virtio_gpu_surface_metadata)
 		wp_virtio_gpu_surface_metadata_v1_destroy(
 			(*self)->virtio_gpu_surface_metadata);
