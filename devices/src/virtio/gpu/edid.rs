@@ -469,7 +469,10 @@ fn populate_standard_timings(edid: &mut [u8]) -> VirtioGpuResult {
             (16, 9) => 0x3,
             (x, y) => return Err(ErrEdid(format!("Unsupported aspect ratio: {x} {y}"))),
         };
-        edid[0x27 + (index * 2)] = ar_bits;
+        // Standard Timing byte 1 carries the aspect ratio in bits 7:6 and
+        // the refresh rate in bits 5:0.  Writing the ratio in the low bits
+        // makes every entry look like 16:10 to the guest.
+        edid[0x27 + (index * 2)] = ar_bits << 6;
     }
     Ok(OkNoData)
 }
