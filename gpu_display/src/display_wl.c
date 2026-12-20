@@ -30,9 +30,11 @@
 #include <wayland-client-protocol.h>
 #include <wayland-client.h>
 
-// BTN_LEFT is copied from linux/input-event-codes.h because the kernel headers
-// aren't readily available in some downstream projects.
+// BTN_LEFT and friends are copied from linux/input-event-codes.h because the
+// kernel headers aren't readily available in some downstream projects.
 #define BTN_LEFT 0x110
+#define BTN_RIGHT 0x111
+#define BTN_MIDDLE 0x112
 
 #define DEFAULT_SCALE 2
 #define MAX_BUFFER_COUNT 64
@@ -50,6 +52,7 @@ const uint32_t DWL_EVENT_TYPE_POINTER_ENTER  = 0x10;
 const uint32_t DWL_EVENT_TYPE_POINTER_LEAVE  = 0x11;
 const uint32_t DWL_EVENT_TYPE_POINTER_MOVE   = 0x12;
 const uint32_t DWL_EVENT_TYPE_POINTER_BUTTON = 0x13;
+const uint32_t DWL_EVENT_TYPE_POINTER_AXIS   = 0x14;
 const uint32_t DWL_EVENT_TYPE_TOUCH_DOWN     = 0x20;
 const uint32_t DWL_EVENT_TYPE_TOUCH_UP       = 0x21;
 const uint32_t DWL_EVENT_TYPE_TOUCH_MOTION   = 0x22;
@@ -100,7 +103,7 @@ struct input {
 	struct wl_surface *touch_input_surface;
 	int32_t pointer_x;
 	int32_t pointer_y;
-	bool pointer_lbutton_state;
+	double scroll_accum;
 };
 
 typedef void (*dwl_error_callback_type)(const char *message);
@@ -634,14 +637,20 @@ static void pointer_motion_handler(void *data, struct wl_pointer *wl_pointer,
 
 	input->pointer_x = dwl_surface_coord(context, input->pointer_input_surface, x, false);
 	input->pointer_y = dwl_surface_coord(context, input->pointer_input_surface, y, true);
-	if (input->pointer_lbutton_state) {
-		event.surface_descriptor = input->pointer_input_surface;
-		event.event_type = DWL_EVENT_TYPE_TOUCH_MOTION;
-		event.params[0] = 0;
-		event.params[1] = input->pointer_x;
-		event.params[2] = input->pointer_y;
-		dwl_context_push_event(context, &event);
-	}
+
+	// Hover motion goes to the guest mouse device, not to the touchscreen: the
+	// touchscreen is fed only by wl_touch so touch and pointer stay distinct.
+	event.surface_descriptor = input->pointer_input_surface;
+	event.event_type = DWL_EVENT_TYPE_POINTER_MOVE;
+	event.params[0] = input->pointer_x;
+	event.params[1] = input->pointer_y;
+	dwl_context_push_event(context, &event);
+
+	static unsigned motion_count;
+	if (motion_count++ < 5 || motion_count % 200 == 0)
+		fprintf(stderr, "gpu display: pointer move %d,%d (surface=%p)\n",
+			input->pointer_x, input->pointer_y,
+			input->pointer_input_surface);
 }
 
 static void pointer_button_handler(void *data, struct wl_pointer *wl_pointer,
@@ -650,22 +659,24 @@ static void pointer_button_handler(void *data, struct wl_pointer *wl_pointer,
 {
 	struct dwl_context *context = (struct dwl_context*)data;
 	struct input *input = &context->input;
+	struct dwl_event event = {0};
 	(void)wl_pointer;
 	(void)time;
 	(void)serial;
 
-	// we track only the left mouse button since we emulate a single touch device
-	if (button == BTN_LEFT) {
-		input->pointer_lbutton_state = state != 0;
-		struct dwl_event event = {0};
-		event.surface_descriptor = input->pointer_input_surface;
-		event.event_type = (state != 0)?
-			DWL_EVENT_TYPE_TOUCH_DOWN:DWL_EVENT_TYPE_TOUCH_UP;
-		event.params[0] = 0;
-		event.params[1] = input->pointer_x;
-		event.params[2] = input->pointer_y;
-		dwl_context_push_event(context, &event);
-	}
+	// Forward every button the guest mouse device knows about. The old code
+	// emulated a single touch from BTN_LEFT and silently dropped the rest.
+	if (button != BTN_LEFT && button != BTN_RIGHT && button != BTN_MIDDLE)
+		return;
+
+	event.surface_descriptor = input->pointer_input_surface;
+	event.event_type = DWL_EVENT_TYPE_POINTER_BUTTON;
+	event.params[0] = (int32_t)button;
+	event.params[1] = state != 0;
+	event.params[2] = 0;
+	dwl_context_push_event(context, &event);
+	fprintf(stderr, "gpu display: pointer button 0x%x state=%u at %d,%d\n",
+		button, state, input->pointer_x, input->pointer_y);
 }
 
 static void wl_pointer_frame(void *data, struct wl_pointer *wl_pointer)
@@ -677,11 +688,27 @@ static void wl_pointer_frame(void *data, struct wl_pointer *wl_pointer)
 static void pointer_axis_handler(void *data, struct wl_pointer *wl_pointer,
 				 uint32_t time, uint32_t axis, wl_fixed_t value)
 {
-	(void)data;
+	struct dwl_context *context = (struct dwl_context*)data;
+	struct input *input = &context->input;
+	struct dwl_event event = {0};
 	(void)wl_pointer;
 	(void)time;
-	(void)axis;
-	(void)value;
+
+	if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL)
+		return;
+
+	// One wheel click is 10 surface units, and REL_WHEEL counts clicks.
+	input->scroll_accum += wl_fixed_to_double(value) / 10.0;
+	int32_t clicks = (int32_t)input->scroll_accum;
+	if (clicks == 0)
+		return;
+	input->scroll_accum -= clicks;
+
+	event.surface_descriptor = input->pointer_input_surface;
+	event.event_type = DWL_EVENT_TYPE_POINTER_AXIS;
+	event.params[0] = clicks;
+	dwl_context_push_event(context, &event);
+	fprintf(stderr, "gpu display: pointer wheel %d\n", clicks);
 }
 
 static void wl_pointer_axis_source(void *data, struct wl_pointer *wl_pointer,

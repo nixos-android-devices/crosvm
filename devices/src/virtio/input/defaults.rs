@@ -67,6 +67,48 @@ pub fn new_mouse_config(idx: u32) -> VirtioInputConfig {
 
 /// Instantiates a VirtioInputConfig object with the default configuration for a keyboard.
 /// It supports the same keys as a en-us keyboard and the CAPSLOCK, NUMLOCK and SCROLLLOCK leds.
+/// Instantiates a VirtioInputConfig for an absolute pointer (tablet),
+/// mirroring QEMU's virtio-tablet: absolute X/Y axes plus the three mouse
+/// buttons, with QEMU's virtual bus/ids so guest drivers recognize it.
+pub fn new_tablet_config(idx: u32, width: u32, height: u32) -> VirtioInputConfig {
+    VirtioInputConfig::new(
+        virtio_input_device_ids::new(
+            BUS_VIRTUAL,
+            VIRTIO_TABLET_VENDOR,
+            VIRTIO_TABLET_PRODUCT,
+            VIRTIO_TABLET_VERSION,
+        ),
+        format!("Crosvm Virtio Tablet {idx}"),
+        format!("virtio-tablet-{idx}"),
+        virtio_input_bitmap::new([0u8; 128]),
+        default_tablet_events(),
+        default_tablet_absinfo(width, height),
+    )
+}
+
+fn default_tablet_absinfo(width: u32, height: u32) -> BTreeMap<u16, virtio_input_absinfo> {
+    let mut absinfo: BTreeMap<u16, virtio_input_absinfo> = BTreeMap::new();
+    absinfo.insert(ABS_X, virtio_input_absinfo::new(0, width, 0, 0));
+    absinfo.insert(ABS_Y, virtio_input_absinfo::new(0, height, 0, 0));
+    absinfo
+}
+
+fn default_tablet_events() -> BTreeMap<u16, virtio_input_bitmap> {
+    let mut supported_events: BTreeMap<u16, virtio_input_bitmap> = BTreeMap::new();
+    supported_events.insert(
+        EV_KEY,
+        virtio_input_bitmap::from_bits(&[BTN_LEFT, BTN_RIGHT, BTN_MIDDLE]),
+    );
+    supported_events.insert(EV_ABS, virtio_input_bitmap::from_bits(&[ABS_X, ABS_Y]));
+    supported_events
+}
+
+/// QEMU's virtio-tablet ids (BUS_VIRTUAL / 0x0627 / 0x0003 / 0x0002).
+const BUS_VIRTUAL: u16 = 0x06;
+const VIRTIO_TABLET_VENDOR: u16 = 0x0627;
+const VIRTIO_TABLET_PRODUCT: u16 = 0x0003;
+const VIRTIO_TABLET_VERSION: u16 = 0x0002;
+
 pub fn new_keyboard_config(idx: u32) -> VirtioInputConfig {
     VirtioInputConfig::new(
         virtio_input_device_ids::new(0, 0, 0, 0),

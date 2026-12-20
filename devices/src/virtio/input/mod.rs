@@ -813,6 +813,25 @@ where
     ))
 }
 
+/// Creates a new virtio tablet: absolute X/Y axes plus left/right/middle
+/// buttons, matching QEMU's virtio-tablet semantics.
+pub fn new_tablet<T>(
+    idx: u32,
+    source: T,
+    width: u32,
+    height: u32,
+    virtio_features: u64,
+) -> Result<Input<SocketEventSource<T>>>
+where
+    T: Read + Write + AsRawDescriptor + Send + 'static,
+{
+    Ok(Input::new(
+        defaults::new_tablet_config(idx, width, height),
+        Some(SocketEventSource::new(source)),
+        virtio_features,
+    ))
+}
+
 /// Creates a new virtio keyboard, which supports the same events as an en-us physical keyboard.
 pub fn new_keyboard<T>(
     idx: u32,

@@ -356,6 +356,29 @@ fn create_virtio_devices(
                     },
                 ));
                 event_devices.push(EventDevice::touchscreen(event_device_socket));
+
+                // A real mouse device so hover, right/middle click and the
+                // wheel reach the guest separately from touch. The touchscreen
+                // above is now fed only by wl_touch events.
+                let (mouse_event_socket, mouse_virtio_socket) =
+                    StreamChannel::pair(BlockingMode::Nonblocking, FramingMode::Byte)
+                        .context("failed to create socket")?;
+                let dev = virtio::input::new_tablet(
+                    u32::MAX - 1,
+                    mouse_virtio_socket,
+                    gpu_display_w,
+                    gpu_display_h,
+                    virtio::base_features(cfg.protection_type),
+                )
+                .context("failed to set up window tablet device")?;
+                devs.push((
+                    "window_mouse",
+                    VirtioDeviceStub {
+                        dev: Box::new(dev),
+                        jail: simple_jail(cfg.jail_config.as_ref(), "input_device")?,
+                    },
+                ));
+                event_devices.push(EventDevice::mouse(mouse_event_socket));
             }
             if cfg.display_window_keyboard {
                 let (event_device_socket, virtio_dev_socket) =

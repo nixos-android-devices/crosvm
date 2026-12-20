@@ -210,6 +210,9 @@ pub struct DisplayWl {
     mt_tracking_id: u16,
     touch_ids: [i32; MAX_TOUCH_SLOTS + 1],
     touch_count: u32,
+    mouse_x: i32,
+    mouse_y: i32,
+    mouse_position_valid: bool,
 }
 
 /// Error logging callback used by wrapped C implementation.
@@ -274,6 +277,9 @@ impl DisplayWl {
             mt_tracking_id: 0u16,
             touch_ids: [-1; MAX_TOUCH_SLOTS + 1],
             touch_count: 0,
+            mouse_x: 0,
+            mouse_y: 0,
+            mouse_position_valid: false,
         })
     }
 
@@ -330,6 +336,45 @@ impl DisplayT for DisplayWl {
                     events,
                     device_type: EventDeviceKind::Keyboard,
                 })
+            }
+            // Pointer events feed the guest tablet device (QEMU virtio-tablet
+            // style: absolute axes + buttons). Wayland only gives absolute
+            // positions, which is exactly what the tablet wants.
+            DWL_EVENT_TYPE_POINTER_MOVE => {
+                let x = event.params[0];
+                let y = event.params[1];
+                self.mouse_x = x;
+                self.mouse_y = y;
+                self.mouse_position_valid = true;
+
+                let events = vec![
+                    virtio_input_event::absolute_x(x),
+                    virtio_input_event::absolute_y(y),
+                ];
+                Some(GpuDisplayEvents {
+                    events,
+                    device_type: EventDeviceKind::Mouse,
+                })
+            }
+            DWL_EVENT_TYPE_POINTER_BUTTON => {
+                let button = event.params[0] as u16;
+                let pressed = event.params[1] != 0;
+                let mut events = Vec::new();
+                // Position first so the click lands at the pointer position.
+                if self.mouse_position_valid {
+                    events.push(virtio_input_event::absolute_x(self.mouse_x));
+                    events.push(virtio_input_event::absolute_y(self.mouse_y));
+                }
+                events.push(virtio_input_event::key(button, pressed, false));
+                Some(GpuDisplayEvents {
+                    events,
+                    device_type: EventDeviceKind::Mouse,
+                })
+            }
+            DWL_EVENT_TYPE_POINTER_AXIS => {
+                // QEMU's virtio-tablet has no wheel axis; drop it until the
+                // guest reports a device that accepts REL_WHEEL.
+                None
             }
             // The guest exposes a multitouch device with slots 0..=MAX_TOUCH_SLOTS.
             DWL_EVENT_TYPE_TOUCH_DOWN => {

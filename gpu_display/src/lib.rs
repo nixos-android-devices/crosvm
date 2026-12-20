@@ -553,12 +553,20 @@ impl GpuDisplay {
 
                 matched = true;
                 if let Some(gpu_display_events) = self.inner.handle_next_event(surface) {
+                    let mut delivered = false;
                     for event_device in self.event_devices.values_mut() {
                         if event_device.kind() != gpu_display_events.device_type {
                             continue;
                         }
 
                         event_device.send_report(gpu_display_events.events.iter().cloned())?;
+                        delivered = true;
+                    }
+                    if !delivered {
+                        base::warn!(
+                            "gpu display: no event device for {:?}",
+                            gpu_display_events.device_type
+                        );
                     }
                 }
             }
