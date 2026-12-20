@@ -94,6 +94,7 @@ fn build_wayland() {
         "xdg-shell",
         "viewporter",
         "keyboard-shortcuts-inhibit-unstable-v1",
+        "fractional-scale-v1",
         "virtio-gpu-metadata-v1",
     ] {
         build.file(compile_protocol(protocol, &out_dir));

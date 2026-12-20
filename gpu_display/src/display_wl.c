@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include "aura-shell.h"
+#include "fractional-scale-v1.h"
 #include "keyboard-shortcuts-inhibit-unstable-v1.h"
 #include "linux-dmabuf-unstable-v1.h"
 #include "viewporter.h"
@@ -75,6 +76,7 @@ struct interfaces {
 	struct zwp_linux_dmabuf_v1 *linux_dmabuf;
 	struct xdg_wm_base *xdg_wm_base;
 	struct wp_viewporter *viewporter; // optional
+	struct wp_fractional_scale_manager_v1 *fractional_scale_manager; // optional
 	struct zwp_keyboard_shortcuts_inhibit_manager_v1 *keyboard_shortcuts_inhibit; // optional
 	struct wp_virtio_gpu_metadata_v1 *virtio_gpu_metadata; // optional
 };
@@ -141,6 +143,8 @@ struct dwl_surface {
 	struct xdg_surface *xdg_surface;
 	struct xdg_toplevel *xdg_toplevel;
 	struct wp_viewport *viewport;
+	struct wp_fractional_scale_v1 *fractional_scale;
+	struct dwl_surface *parent;
 	struct wp_virtio_gpu_surface_metadata_v1 *virtio_gpu_surface_metadata;
 	struct zwp_keyboard_shortcuts_inhibitor_v1 *shortcuts_inhibitor; // optional
 	struct wl_subsurface *subsurface;
@@ -148,6 +152,13 @@ struct dwl_surface {
 	uint32_t height;
 	uint32_t surface_id;
 	double scale;
+	bool has_preferred_scale;
+	int32_t window_width;
+	int32_t window_height;
+	int32_t pending_window_width;
+	int32_t pending_window_height;
+	int32_t dest_width;
+	int32_t dest_height;
 	bool close_requested;
 	size_t buffer_count;
 	uint64_t buffer_use_bit_mask;
@@ -283,6 +294,91 @@ static void dwl_context_push_event(struct dwl_context *self,
 }
 
 /*
+ * Presentation scale is the number of physical output pixels per logical
+ * pixel. The fractional-scale protocol is authoritative when the compositor
+ * offers it (niri reports 1.5 for a 1.5-scaled output); the integer
+ * wl_output scale is the historical fallback and would give 2.
+ */
+static double dwl_surface_presentation_scale(const struct dwl_surface *surface)
+{
+	return surface->scale > 0 ? surface->scale : DEFAULT_SCALE;
+}
+
+/*
+ * Present the fixed guest scanout in a toplevel window while preserving its
+ * aspect ratio. k is the physical-pixels-per-buffer-pixel factor:
+ *   - no configure size yet: k = 1, i.e. one buffer pixel per physical pixel
+ *     (1707x960 logical for a 2560x1440 scanout on a 1.5 output);
+ *   - with a window size: fit the largest such image into the window, so
+ *     maximizing or going fullscreen upscales the guest instead of leaving
+ *     black bars. The guest resolution never changes.
+ */
+static void dwl_surface_apply_destination(struct dwl_surface *surface)
+{
+	if (!surface->xdg_toplevel || !surface->viewport || !surface->width ||
+	    !surface->height)
+		return;
+
+	double scale = dwl_surface_presentation_scale(surface);
+	double k = 1.0;
+
+	if (surface->window_width > 0 && surface->window_height > 0) {
+		double kx = surface->window_width * scale / surface->width;
+		double ky = surface->window_height * scale / surface->height;
+		k = kx < ky ? kx : ky;
+	}
+
+	int32_t dest_width = (int32_t)(surface->width * k / scale + 0.5);
+	int32_t dest_height = (int32_t)(surface->height * k / scale + 0.5);
+	if (dest_width < 1)
+		dest_width = 1;
+	if (dest_height < 1)
+		dest_height = 1;
+
+	if (dest_width == surface->dest_width &&
+	    dest_height == surface->dest_height)
+		return;
+
+	surface->dest_width = dest_width;
+	surface->dest_height = dest_height;
+	wp_viewport_set_destination(surface->viewport, dest_width, dest_height);
+
+	/* Surface-local coordinates now span dest_width x dest_height. */
+	struct wl_region *region = wl_compositor_create_region(
+	    surface->context->ifaces.compositor);
+	if (region) {
+		wl_region_add(region, 0, 0, dest_width, dest_height);
+		wl_surface_set_input_region(surface->wl_surface, region);
+		wl_region_destroy(region);
+	}
+
+	fprintf(stderr,
+		"gpu display: buffer=%ux%u window=%dx%d dest=%dx%d scale=%.3f k=%.4f\n",
+		surface->width, surface->height, surface->window_width,
+		surface->window_height, dest_width, dest_height, scale, k);
+}
+
+static void fractional_scale_preferred_scale(
+    void *data, struct wp_fractional_scale_v1 *fractional_scale, uint32_t scale)
+{
+	(void)fractional_scale;
+	struct dwl_surface *surface = (struct dwl_surface *)data;
+
+	if (!scale)
+		return;
+
+	// wp_fractional_scale_v1.preferred_scale is in 1/120 units:
+	// 120 = 1.0, 180 = 1.5, 360 = 3.0.
+	surface->scale = scale / 120.0;
+	surface->has_preferred_scale = true;
+	dwl_surface_apply_destination(surface);
+	wl_surface_commit(surface->wl_surface);
+}
+
+static const struct wp_fractional_scale_v1_listener fractional_scale_listener = {
+    .preferred_scale = fractional_scale_preferred_scale};
+
+/*
  * A dwl surface is shown at surface->width / surface->scale logical pixels (through
  * wp_viewport or wl_surface_set_buffer_scale), so Wayland pointer and touch
  * coordinates are in that smaller space while the guest expects buffer pixels.
@@ -300,11 +396,23 @@ static struct dwl_surface *dwl_context_surface_for_wl_surface(struct dwl_context
 	return NULL;
 }
 
+static double dwl_surface_input_scale(const struct dwl_surface *surface,
+				      bool vertical)
+{
+	uint32_t buffer = vertical ? surface->height : surface->width;
+	int32_t dest = vertical ? surface->dest_height : surface->dest_width;
+
+	if (dest > 0)
+		return (double)buffer / dest;
+
+	return surface->scale > 0 ? surface->scale : 1.0;
+}
+
 static int32_t dwl_surface_coord(struct dwl_context *self, struct wl_surface *wl_surface,
 				 wl_fixed_t value, bool vertical)
 {
 	struct dwl_surface *surface = dwl_context_surface_for_wl_surface(self, wl_surface);
-	double scale = (surface && surface->scale > 0) ? surface->scale : 1.0;
+	double scale = surface ? dwl_surface_input_scale(surface, vertical) : 1.0;
 	double scaled = wl_fixed_to_double(value) * scale;
 	int32_t limit, coord;
 
@@ -849,6 +957,10 @@ static void registry_global(void *data, struct wl_registry *registry,
 	} else if (strcmp(interface, "wp_viewporter") == 0) {
 		ifaces->viewporter = (struct wp_viewporter *)wl_registry_bind(
 		    registry, id, &wp_viewporter_interface, 1);
+	} else if (strcmp(interface, "wp_fractional_scale_manager_v1") == 0) {
+		ifaces->fractional_scale_manager =
+		    (struct wp_fractional_scale_manager_v1 *)wl_registry_bind(
+			registry, id, &wp_fractional_scale_manager_v1_interface, 1);
 	} else if (strcmp(interface, "wp_virtio_gpu_metadata_v1") == 0) {
 		ifaces->virtio_gpu_metadata =
 			(struct wp_virtio_gpu_metadata_v1 *)wl_registry_bind(
@@ -889,11 +1001,16 @@ static void toplevel_configure(void *data,
 			       int32_t width, int32_t height,
 			       struct wl_array *states)
 {
-	(void)data;
 	(void)xdg_toplevel;
-	(void)width;
-	(void)height;
 	(void)states;
+	struct dwl_surface *surface = (struct dwl_surface *)data;
+
+	// width/height are logical and may be 0 when the compositor has no
+	// preference. Applying them happens in the configure handler below,
+	// after ack_configure.
+	surface->pending_window_width = width;
+	surface->pending_window_height = height;
+	fprintf(stderr, "gpu display: configure window=%dx%d\n", width, height);
 }
 
 static void toplevel_close(void *data,
@@ -911,8 +1028,17 @@ static void xdg_surface_configure_handler(void *data,
 					  struct xdg_surface *xdg_surface,
 					  uint32_t serial)
 {
-	(void)data;
+	struct dwl_surface *surface = (struct dwl_surface *)data;
+
+	surface->window_width = surface->pending_window_width;
+	surface->window_height = surface->pending_window_height;
 	xdg_surface_ack_configure(xdg_surface, serial);
+	dwl_surface_apply_destination(surface);
+	// The viewport destination is double-buffered, so apply it right away;
+	// otherwise the new size waits for the next guest frame, which may never
+	// come on an idle desktop.
+	wl_surface_commit(surface->wl_surface);
+	wl_display_flush(surface->context->display);
 }
 
 static const struct xdg_surface_listener xdg_surface_listener = {
@@ -927,15 +1053,22 @@ static void surface_enter(void *data, struct wl_surface *wl_surface,
 	struct output *output =
 	    (struct output *)wl_output_get_user_data(wl_output);
 
-	surface->scale = (output->device_scale_factor / 1000.0) *
-			 (output->current_scale / 1000.0);
+	if (!surface->has_preferred_scale) {
+		surface->scale = (output->device_scale_factor / 1000.0) *
+				 (output->current_scale / 1000.0);
+	}
 
 	if (surface->viewport) {
-		wp_viewport_set_destination(
-		    surface->viewport, ceil(surface->width / surface->scale),
-		    ceil(surface->height / surface->scale));
+		if (surface->xdg_toplevel) {
+			dwl_surface_apply_destination(surface);
+		} else {
+			wp_viewport_set_destination(
+			    surface->viewport, ceil(surface->width / surface->scale),
+			    ceil(surface->height / surface->scale));
+		}
 	} else {
-		wl_surface_set_buffer_scale(wl_surface, surface->scale);
+		wl_surface_set_buffer_scale(wl_surface,
+					    (int32_t)(surface->scale + 0.5));
 	}
 
 	wl_surface_commit(wl_surface);
@@ -1339,7 +1472,7 @@ struct dwl_surface *dwl_context_surface_new(struct dwl_context *self,
 
 		xdg_surface_add_listener(disp_surface->xdg_surface,
 					     &xdg_surface_listener,
-					     NULL);
+					     disp_surface);
 		if (self->ifaces.aura) {
 			disp_surface->aura = zaura_shell_get_aura_surface(
 			    self->ifaces.aura, disp_surface->wl_surface);
@@ -1388,6 +1521,7 @@ struct dwl_surface *dwl_context_surface_new(struct dwl_context *self,
 			goto fail;
 		}
 		wl_subsurface_set_desync(disp_surface->subsurface);
+		disp_surface->parent = parent_surface;
 	}
 
 	if (self->ifaces.viewporter) {
@@ -1397,6 +1531,21 @@ struct dwl_surface *dwl_context_surface_new(struct dwl_context *self,
 			self->error_callback("failed to make surface viewport");
 			goto fail;
 		}
+	}
+
+	if (self->ifaces.fractional_scale_manager) {
+		disp_surface->fractional_scale =
+		    wp_fractional_scale_manager_v1_get_fractional_scale(
+			self->ifaces.fractional_scale_manager,
+			disp_surface->wl_surface);
+		if (!disp_surface->fractional_scale) {
+			self->error_callback(
+			    "failed to make surface fractional scale");
+			goto fail;
+		}
+		wp_fractional_scale_v1_add_listener(
+		    disp_surface->fractional_scale, &fractional_scale_listener,
+		    disp_surface);
 	}
 
 	if (self->ifaces.virtio_gpu_metadata) {
@@ -1444,6 +1593,8 @@ fail:
 	if (disp_surface->shortcuts_inhibitor)
 		zwp_keyboard_shortcuts_inhibitor_v1_destroy(
 			disp_surface->shortcuts_inhibitor);
+	if (disp_surface->fractional_scale)
+		wp_fractional_scale_v1_destroy(disp_surface->fractional_scale);
 	if (disp_surface->virtio_gpu_surface_metadata)
 		wp_virtio_gpu_surface_metadata_v1_destroy(
 			disp_surface->virtio_gpu_surface_metadata);
@@ -1476,6 +1627,8 @@ void dwl_surface_destroy(struct dwl_surface **self)
 	if ((*self)->shortcuts_inhibitor)
 		zwp_keyboard_shortcuts_inhibitor_v1_destroy(
 			(*self)->shortcuts_inhibitor);
+	if ((*self)->fractional_scale)
+		wp_fractional_scale_v1_destroy((*self)->fractional_scale);
 	if ((*self)->virtio_gpu_surface_metadata)
 		wp_virtio_gpu_surface_metadata_v1_destroy(
 			(*self)->virtio_gpu_surface_metadata);
@@ -1519,6 +1672,7 @@ void dwl_surface_flip(struct dwl_surface *self, size_t buffer_index)
 {
 	if (buffer_index >= self->buffer_count)
 		return;
+	dwl_surface_apply_destination(self);
 	wl_surface_attach(self->wl_surface, self->buffers[buffer_index], 0, 0);
 	wl_surface_damage(self->wl_surface, 0, 0, self->width, self->height);
 	dwl_surface_commit(self);
@@ -1535,6 +1689,7 @@ void dwl_surface_flip_to(struct dwl_surface *self, uint32_t import_id)
 
 	if (self->width != dmabuf->width || self->height != dmabuf->height)
 		return;
+	dwl_surface_apply_destination(self);
 	wl_surface_attach(self->wl_surface, dmabuf->buffer, 0, 0);
 	wl_surface_damage(self->wl_surface, 0, 0, self->width, self->height);
 	dwl_surface_commit(self);
@@ -1549,8 +1704,16 @@ bool dwl_surface_close_requested(const struct dwl_surface *self)
 void dwl_surface_set_position(struct dwl_surface *self, uint32_t x, uint32_t y)
 {
 	if (self->subsurface) {
-		wl_subsurface_set_position(self->subsurface, x / self->scale,
-					   y / self->scale);
+		// The guest cursor position is in the parent scanout's buffer
+		// coordinates; the subsurface position is surface-local, so use
+		// the parent's buffer-to-logical ratio rather than our own
+		// output scale.
+		double ratio = self->scale > 0 ? self->scale : 1.0;
+		if (self->parent && self->parent->dest_width > 0)
+			ratio = (double)self->parent->width /
+				self->parent->dest_width;
+		wl_subsurface_set_position(self->subsurface, x / ratio,
+					   y / ratio);
 		wl_surface_commit(self->wl_surface);
 		wl_display_flush(self->context->display);
 	}
