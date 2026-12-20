@@ -361,6 +361,26 @@ static void dwl_surface_apply_destination(struct dwl_surface *surface)
 		surface->window_height, dest_width, dest_height, scale, k);
 }
 
+/*
+ * Damage the whole surface in surface-local coordinates. With wp_viewport the
+ * surface is dest_width x dest_height, while the buffer is width x height;
+ * damaging width x height leaves the right/bottom of an upscaled surface stale
+ * (1080p guest in a 1440p window) until a pointer or guest update happens to
+ * damage those pixels. Fall back to the buffer size before the first
+ * configure/viewport destination is known.
+ */
+static void dwl_surface_damage_full(struct dwl_surface *surface)
+{
+	int32_t damage_width =
+		surface->dest_width > 0 ? surface->dest_width : (int32_t)surface->width;
+	int32_t damage_height =
+		surface->dest_height > 0 ? surface->dest_height : (int32_t)surface->height;
+
+	if (damage_width > 0 && damage_height > 0)
+		wl_surface_damage(surface->wl_surface, 0, 0, damage_width,
+				  damage_height);
+}
+
 static void fractional_scale_preferred_scale(
     void *data, struct wp_fractional_scale_v1 *fractional_scale, uint32_t scale)
 {
@@ -375,6 +395,8 @@ static void fractional_scale_preferred_scale(
 	surface->scale = scale / 120.0;
 	surface->has_preferred_scale = true;
 	dwl_surface_apply_destination(surface);
+	/* The destination may have changed with the output scale; repaint it. */
+	dwl_surface_damage_full(surface);
 	wl_surface_commit(surface->wl_surface);
 }
 
@@ -1063,7 +1085,12 @@ static void xdg_surface_configure_handler(void *data,
 	dwl_surface_apply_destination(surface);
 	// The viewport destination is double-buffered, so apply it right away;
 	// otherwise the new size waits for the next guest frame, which may never
-	// come on an idle desktop.
+	// come on an idle desktop. Damage the whole buffer as well: a destination
+	// change (output hotplug, unmaximize, scale change) exposes or moves
+	// pixels that the compositor has not been told to repaint, so the new
+	// right/bottom area would stay stale until the next guest frame or a
+	// pointer move.
+	dwl_surface_damage_full(surface);
 	wl_surface_commit(surface->wl_surface);
 	wl_display_flush(surface->context->display);
 }
@@ -1098,6 +1125,8 @@ static void surface_enter(void *data, struct wl_surface *wl_surface,
 					    (int32_t)(surface->scale + 0.5));
 	}
 
+	/* The surface just entered an output; its destination may be new. */
+	dwl_surface_damage_full(surface);
 	wl_surface_commit(wl_surface);
 }
 
@@ -1587,7 +1616,7 @@ struct dwl_surface *dwl_context_surface_new(struct dwl_context *self,
 
 	wl_surface_attach(disp_surface->wl_surface, disp_surface->buffers[0], 0,
 			  0);
-	wl_surface_damage(disp_surface->wl_surface, 0, 0, width, height);
+	dwl_surface_damage_full(disp_surface);
 	wl_shm_pool_destroy(shm_pool);
 
 	// Needed to get outputs before iterating them.
@@ -1701,7 +1730,7 @@ void dwl_surface_flip(struct dwl_surface *self, size_t buffer_index)
 		return;
 	dwl_surface_apply_destination(self);
 	wl_surface_attach(self->wl_surface, self->buffers[buffer_index], 0, 0);
-	wl_surface_damage(self->wl_surface, 0, 0, self->width, self->height);
+	dwl_surface_damage_full(self);
 	dwl_surface_commit(self);
 	self->buffer_use_bit_mask |= 1 << buffer_index;
 }
@@ -1718,7 +1747,7 @@ void dwl_surface_flip_to(struct dwl_surface *self, uint32_t import_id)
 		return;
 	dwl_surface_apply_destination(self);
 	wl_surface_attach(self->wl_surface, dmabuf->buffer, 0, 0);
-	wl_surface_damage(self->wl_surface, 0, 0, self->width, self->height);
+	dwl_surface_damage_full(self);
 	dwl_surface_commit(self);
 	dmabuf->in_use = true;
 }
