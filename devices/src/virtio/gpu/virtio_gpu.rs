@@ -1247,10 +1247,17 @@ impl VirtioGpu {
             backing_iovecs = Some(vecs);
         }
 
+        // VIRTIO_GPU_BLOB_FLAG_CREATE_GUEST_HANDLE is a private virtio-gpu
+        // flag that this device consumes to build the udmabuf.  virglrenderer
+        // uses bit 3 for VIRGL_RENDERER_BLOB_FLAG_USE_READONLY and rejects it
+        // on HOST3D_GUEST blobs, so clear it before forwarding the flags.
+        let mut host_blob = resource_create_blob;
+        host_blob.blob_flags &= !VIRTIO_GPU_BLOB_FLAG_CREATE_GUEST_HANDLE;
+
         self.rutabaga.resource_create_blob(
             ctx_id,
             resource_id,
-            resource_create_blob,
+            host_blob,
             rutabaga_iovecs,
             descriptor.map(|descriptor| {
                 RutabagaMagmaHandle {
