@@ -2409,7 +2409,10 @@ impl AArch64 {
         jail: Option<Minijail>,
         #[cfg(feature = "swap")] swap_controller: &mut Option<swap::SwapController>,
     ) -> Result<(u64, u64, u32)> {
-        if protection_type.isolates_memory() {
+        // A pseudo-unprotected VM still boots through UEFI NVRAM pflash even
+        // though its boot region is lent; only true protected VMs cannot use a
+        // host-backed MMIO flash device.
+        if protection_type.isolates_memory() && !protection_type.shares_guest_ram() {
             return Err(Error::PflashUnsupportedInProtectedVm);
         }
         let size = pflash_image.metadata().map_err(Error::LoadPflash)?.len();
@@ -2792,19 +2795,24 @@ mod tests {
             );
         }
 
-        let file = pflash_test_file("pflash_unprotected_fw", 0x10000);
-        let region = AArch64::setup_pflash(
-            file,
-            4096,
+        for protection_type in [
             ProtectionType::UnprotectedWithFirmware,
-            default_pci_mem(),
-            &mmio_bus,
-            None,
-            #[cfg(feature = "swap")]
-            &mut swap_controller,
-        )
-        .unwrap();
-        assert_eq!(region, (AARCH64_PFLASH_BASE, 0x10000, 4096));
+            ProtectionType::ProtectedPseudoUnprotected,
+        ] {
+            let file = pflash_test_file("pflash_allowed_protection", 0x10000);
+            let region = AArch64::setup_pflash(
+                file,
+                4096,
+                protection_type,
+                default_pci_mem(),
+                &mmio_bus,
+                None,
+                #[cfg(feature = "swap")]
+                &mut swap_controller,
+            )
+            .unwrap();
+            assert_eq!(region, (AARCH64_PFLASH_BASE, 0x10000, 4096));
+        }
     }
 
     #[test]
