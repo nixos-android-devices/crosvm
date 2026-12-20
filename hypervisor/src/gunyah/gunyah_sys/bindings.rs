@@ -76,11 +76,29 @@ pub struct gh_userspace_memory_region {
 pub struct gh_vm_share_blob {
     pub label: u32,
     pub flags: u32,
+    pub mem_handle: u32,
+    pub reserved: u32,
+    pub userspace_addr: u64,
+    pub memory_size: u64,
+    pub guest_phys_addr: u64,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct gh_vm_share_dmabuf {
+    pub dmabuf_fd: i32,
+    pub label: u32,
+    pub flags: u32,
+    pub mem_handle: u32,
+    pub reserved: u32,
     pub guest_phys_addr: u64,
     pub memory_size: u64,
-    pub userspace_addr: u64,
-    pub mem_handle: u32,
-    pub padding: u32,
+    pub dmabuf_offset: u64,
+}
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct gh_vm_unshare_blob {
+    pub label: u32,
+    pub reserved: u32,
 }
 /// ABI for the standalone `gunyah_share_mod` kernel module (`/dev/gunyah_share`).
 ///

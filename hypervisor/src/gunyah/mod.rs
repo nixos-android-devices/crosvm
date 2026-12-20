@@ -1347,19 +1347,12 @@ impl GunyahVm {
             flags |= GH_MEM_ALLOW_EXEC;
         }
 
-        // The runtime-SHARE ioctl is served by the out-of-tree `gunyah_share_mod` module via its
-        // own `/dev/gunyah_share` char device (the in-tree gh_vm_ioctl has no such case), so the
-        // gunyah VM fd is passed as a request field rather than as the ioctl target.
-        let share_dev = File::open("/dev/gunyah_share")
-            .map_err(|e| Error::new(e.raw_os_error().unwrap_or(EINVAL)))?;
-
-        // Driver-exported DMA-BUFs may mmap as VM_PFNMAP/VM_MIXEDMAP. GUP is required to reject
-        // those VMAs, so let gunyah_share hold a DMA-BUF attachment and build the memparcel from
-        // the exporter's sg-table. ENOTTY means either an older module or an ordinary descriptor
-        // such as a pool memfd; those retain the existing VA/GUP behavior below.
+        // Driver-exported DMA-BUFs may mmap as VM_PFNMAP/VM_MIXEDMAP, which GUP must reject.
+        // The VM-fd SHARE_DMABUF ioctl holds a DMA-BUF attachment and builds the memparcel from
+        // the exporter's sg-table. ENOTTY means an ordinary descriptor (e.g. a pool memfd), which
+        // falls back to the VA/GUP path below.
         if let Some(dmabuf_fd) = source_descriptor {
-            let mut dmabuf = ghsm_share_dmabuf {
-                vm_fd: self.vm.as_raw_descriptor(),
+            let mut dmabuf = gh_vm_share_dmabuf {
                 dmabuf_fd,
                 label,
                 flags,
@@ -1371,7 +1364,7 @@ impl GunyahVm {
             };
             // SAFETY: the ioctl synchronously imports descriptors owned by this process and
             // writes mem_handle into `dmabuf`. Both fds remain valid for the whole call.
-            let ret = unsafe { ioctl_with_mut_ref(&share_dev, GHSM_SHARE_DMABUF, &mut dmabuf) };
+            let ret = unsafe { ioctl_with_mut_ref(&self.vm, GH_VM_ANDROID_SHARE_DMABUF, &mut dmabuf) };
             if ret == 0 {
                 self.blob_regions.lock().insert(label, mem_region);
                 debug!(
@@ -1400,14 +1393,14 @@ impl GunyahVm {
             );
         }
 
-        let mut blob = ghsm_share_blob {
-            vm_fd: self.vm.as_raw_descriptor(),
+        let mut blob = gh_vm_share_blob {
             label,
             flags,
             mem_handle: 0,
-            guest_phys_addr: guest_addr.offset(),
-            memory_size: size,
+            reserved: 0,
             userspace_addr: mem_region.as_ptr() as u64,
+            memory_size: size,
+            guest_phys_addr: guest_addr.offset(),
         };
 
         // Probe the pin before the module takes its own (see pin.rs). A blob whose pages cannot
@@ -1425,7 +1418,7 @@ impl GunyahVm {
         // SAFETY: the ioctl reads the request and writes back mem_handle into `blob`; the return
         // value is checked.
         let share_started = std::time::Instant::now();
-        let ret = unsafe { ioctl_with_mut_ref(&share_dev, GHSM_SHARE_BLOB, &mut blob) };
+        let ret = unsafe { ioctl_with_mut_ref(&self.vm, GH_VM_ANDROID_SHARE_BLOB, &mut blob) };
         let share_elapsed = share_started.elapsed();
         if ret != 0 {
             let e = Error::last();
@@ -1485,20 +1478,16 @@ impl GunyahVm {
         }
         // The guest has unmapped this host-visible blob and (per the virtio-gpu guest driver)
         // already released its own stage-2 acceptance, so it is now safe to reclaim the SHARE on
-        // the host side: the GHSM module does gh_rm_mem_reclaim + unpin and drops it from the VM's
-        // memory_mappings list. This keeps host and guest in sync so the BAR offset can be reused
-        // without colliding with a stale parcel (the old PIN no-op left it shared forever, forcing
-        // an unsafe lazy overlap-reclaim that orphaned still-live parcels -> mem_share EINVAL).
-        let share_dev = File::open("/dev/gunyah_share")
-            .map_err(|e| Error::new(e.raw_os_error().unwrap_or(EINVAL)))?;
-
-        let unshare = ghsm_unshare_blob {
-            vm_fd: self.vm.as_raw_descriptor(),
+        // the host side. The VM-fd UNSHARE_BLOB ioctl does the RM reclaim + unpin and drops the
+        // parcel from the VM, keeping host and guest in sync so the BAR offset can be reused
+        // without colliding with a stale parcel.
+        let unshare = gh_vm_unshare_blob {
             label,
+            reserved: 0,
         };
 
         // SAFETY: the ioctl only reads the request; the return value is checked.
-        let ret = unsafe { ioctl_with_ref(&share_dev, GHSM_UNSHARE_BLOB, &unshare) };
+        let ret = unsafe { ioctl_with_ref(&self.vm, GH_VM_ANDROID_UNSHARE_BLOB, &unshare) };
         if ret != 0 {
             let err = Error::last();
             // ENOENT just means it was already reclaimed (e.g. by a prior overlap) -- not fatal.

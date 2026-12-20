@@ -55,12 +55,24 @@ ioctl_iow_nr!(
     gh_vm_firmware_config
 );
 // Runtime-share a host blob to the running guest and return the RM memparcel
-// handle. 0x14 (0x13 is GH_VM_RECLAIM_REGION below).
+// handle. The kernel exposes these on the VM fd (GH_CAP_RUNTIME_SHARE_BLOB).
 ioctl_iowr_nr!(
     GH_VM_ANDROID_SHARE_BLOB,
     GH_ANDROID_IOCTL_TYPE,
-    0x14,
+    0x18,
     gh_vm_share_blob
+);
+ioctl_iowr_nr!(
+    GH_VM_ANDROID_SHARE_DMABUF,
+    GH_ANDROID_IOCTL_TYPE,
+    0x1a,
+    gh_vm_share_dmabuf
+);
+ioctl_iow_nr!(
+    GH_VM_ANDROID_UNSHARE_BLOB,
+    GH_ANDROID_IOCTL_TYPE,
+    0x19,
+    gh_vm_unshare_blob
 );
 // Out-of-tree `gunyah_share_mod` module ABI: GHSM_SHARE_BLOB on /dev/gunyah_share.
 // type 'G' (0x47), nr 0x14, struct ghsm_share_blob. See uapi_gunyah_share.h.
