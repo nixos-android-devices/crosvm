@@ -18,6 +18,7 @@ use std::os::raw::c_long;
 use std::os::raw::c_uint;
 use std::os::raw::c_ulong;
 use std::os::raw::c_void;
+use std::task::Poll;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -195,6 +196,27 @@ impl AsyncBufferCommit for AlsaBufferCommit {
     }
 }
 
+/// Yield once to the executor without depending on a timer completing.
+///
+/// `next_playback_buffer()` is awaited inside a loop on the single-threaded
+/// `v_snd_common` executor. If it returns `Ready` repeatedly without ever
+/// suspending, the executor cannot poll the virtqueue handlers, control
+/// requests, or the worker stop event while the playback loop keeps writing
+/// to ALSA.
+async fn yield_now() {
+    let mut yielded = false;
+    futures::future::poll_fn(|cx| {
+        if yielded {
+            Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+    .await;
+}
+
 struct AlsaStream {
     pcm: Pcm,
     frame_size: usize,
@@ -215,12 +237,27 @@ impl AsyncPlaybackBufferStream for AlsaStream {
             let elapsed = start_time.elapsed();
             if elapsed < self.next_frame {
                 ex.delay(self.next_frame - elapsed).await?;
+                self.next_frame += self.interval;
+            } else {
+                // A host stall (for example the VM being stopped) or the host
+                // PCM's own period being longer than the guest period puts us
+                // behind schedule. Re-anchor the deadline to the current time.
+                // If the deadline stayed in the past, `ex.delay` would be
+                // skipped forever while the blocking `snd_pcm_writei()` keeps
+                // the loop near real-time pace; the playback future would then
+                // never suspend and starve the rest of the executor.
+                self.start_time = Some(Instant::now());
+                self.next_frame = self.interval;
             }
-            self.next_frame += self.interval;
         } else {
             self.start_time = Some(Instant::now());
             self.next_frame = self.interval;
         }
+
+        // Even if the delay above is skipped or the timer completes
+        // synchronously, give the executor a chance to service other tasks
+        // once per period.
+        yield_now().await;
 
         self.commit.data = self.buffer.as_mut_ptr();
         Ok(AsyncPlaybackBuffer::new(
