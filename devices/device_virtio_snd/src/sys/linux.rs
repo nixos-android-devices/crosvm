@@ -2,6 +2,9 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#[cfg(feature = "audio_alsa")]
+mod alsa;
+
 #[cfg(feature = "audio_aaudio")]
 use std::io;
 #[cfg(feature = "audio_aaudio")]
@@ -36,6 +39,7 @@ use audio_streams::StreamSourceGenerator;
 use base::error;
 #[cfg(feature = "audio_aaudio")]
 use base::safe_descriptor_from_cmdline_fd;
+use base::info;
 use base::set_rt_prio_limit;
 use base::set_rt_round_robin;
 #[cfg(feature = "audio_aaudio")]
@@ -93,6 +97,8 @@ pub(crate) struct SysAsyncStreamObjects {
 pub enum StreamSourceBackend {
     #[cfg(feature = "audio_aaudio")]
     AAUDIO,
+    #[cfg(feature = "audio_alsa")]
+    ALSA,
     #[cfg(feature = "audio_cras")]
     CRAS,
 }
@@ -103,6 +109,8 @@ impl From<StreamSourceBackend> for String {
         match backend {
             #[cfg(feature = "audio_aaudio")]
             StreamSourceBackend::AAUDIO => "aaudio".to_owned(),
+            #[cfg(feature = "audio_alsa")]
+            StreamSourceBackend::ALSA => "alsa".to_owned(),
             #[cfg(feature = "audio_cras")]
             StreamSourceBackend::CRAS => "cras".to_owned(),
         }
@@ -116,6 +124,8 @@ impl TryFrom<&str> for StreamSourceBackend {
         match s {
             #[cfg(feature = "audio_aaudio")]
             "aaudio" => Ok(StreamSourceBackend::AAUDIO),
+            #[cfg(feature = "audio_alsa")]
+            "alsa" => Ok(StreamSourceBackend::ALSA),
             #[cfg(feature = "audio_cras")]
             "cras" => Ok(StreamSourceBackend::CRAS),
             _ => Err(ParametersError::InvalidBackend),
@@ -279,6 +289,19 @@ pub(crate) fn create_aaudio_stream_source_generators(
     Ok(generators)
 }
 
+#[cfg(feature = "audio_alsa")]
+pub(crate) fn create_alsa_stream_source_generators(
+    snd_data: &SndData,
+) -> Vec<Box<dyn StreamSourceGenerator>> {
+    let mut generators: Vec<Box<dyn StreamSourceGenerator>> =
+        Vec::with_capacity(snd_data.pcm_info_len());
+    for _pcm_info in snd_data.pcm_info_iter() {
+        generators.push(Box::new(alsa::AlsaStreamSourceGenerator::new()));
+    }
+    info!("alsa: created {} stream source generator(s)", generators.len());
+    generators
+}
+
 #[cfg(feature = "audio_cras")]
 pub(crate) fn create_cras_stream_source_generators(
     params: &Parameters,
@@ -317,6 +340,8 @@ pub(crate) fn create_stream_source_generators(
         StreamSourceBackend::AAUDIO => {
             create_aaudio_stream_source_generators(params, snd_data, keep_rds)
         }
+        #[cfg(feature = "audio_alsa")]
+        StreamSourceBackend::ALSA => Ok(create_alsa_stream_source_generators(snd_data)),
         #[cfg(feature = "audio_cras")]
         StreamSourceBackend::CRAS => Ok(create_cras_stream_source_generators(params, snd_data)),
     }
