@@ -353,7 +353,7 @@ impl DisplayT for DisplayWl {
                 ];
                 Some(GpuDisplayEvents {
                     events,
-                    device_type: EventDeviceKind::Mouse,
+                    device_type: EventDeviceKind::Tablet,
                 })
             }
             DWL_EVENT_TYPE_POINTER_BUTTON => {
@@ -368,13 +368,19 @@ impl DisplayT for DisplayWl {
                 events.push(virtio_input_event::key(button, pressed, false));
                 Some(GpuDisplayEvents {
                     events,
-                    device_type: EventDeviceKind::Mouse,
+                    device_type: EventDeviceKind::Tablet,
                 })
             }
             DWL_EVENT_TYPE_POINTER_AXIS => {
-                // QEMU's virtio-tablet has no wheel axis; drop it until the
-                // guest reports a device that accepts REL_WHEEL.
-                None
+                let clicks = event.params[0];
+                if clicks == 0 {
+                    return None;
+                }
+                let events = vec![virtio_input_event::wheel(clicks)];
+                Some(GpuDisplayEvents {
+                    events,
+                    device_type: EventDeviceKind::Tablet,
+                })
             }
             // The guest exposes a multitouch device with slots 0..=MAX_TOUCH_SLOTS.
             DWL_EVENT_TYPE_TOUCH_DOWN => {

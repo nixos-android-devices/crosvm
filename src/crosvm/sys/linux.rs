@@ -372,13 +372,13 @@ fn create_virtio_devices(
                 )
                 .context("failed to set up window tablet device")?;
                 devs.push((
-                    "window_mouse",
+                    "window_tablet",
                     VirtioDeviceStub {
                         dev: Box::new(dev),
                         jail: simple_jail(cfg.jail_config.as_ref(), "input_device")?,
                     },
                 ));
-                event_devices.push(EventDevice::mouse(mouse_event_socket));
+                event_devices.push(EventDevice::tablet(mouse_event_socket));
             }
             if cfg.display_window_keyboard {
                 let (event_device_socket, virtio_dev_socket) =

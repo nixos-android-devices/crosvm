@@ -100,6 +100,9 @@ fn default_tablet_events() -> BTreeMap<u16, virtio_input_bitmap> {
         virtio_input_bitmap::from_bits(&[BTN_LEFT, BTN_RIGHT, BTN_MIDDLE]),
     );
     supported_events.insert(EV_ABS, virtio_input_bitmap::from_bits(&[ABS_X, ABS_Y]));
+    // Wheel lives on the same device: this guest's vioinput ignores a separate
+    // relative mouse, and HID allows a wheel report next to absolute axes.
+    supported_events.insert(EV_REL, virtio_input_bitmap::from_bits(&[REL_WHEEL]));
     supported_events
 }
 
